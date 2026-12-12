@@ -49,6 +49,7 @@ var drift_distance:=0.
 var drift_reward:=0.
 var reward_time:=0.
 var grounded:=false
+var supported:=false
 var air_time:=0.
 var air_distance:=0.
 var air_peak:=0.
@@ -62,7 +63,8 @@ var _direction:=0.
 var _rear_pressure:=0.
 var _overspeed:=0.
 var _catching:=false
-var _released:=false
+var _held_slide:=false
+var _counter_time:=0.
 var _float_time:=0.
 var _drift_rails:=0
 
@@ -122,7 +124,8 @@ func setup(s:=0.,offset:=0.) -> Rig:
 	_overspeed=0.
 	rear_spin=0.
 	_catching=false
-	_released=false
+	_held_slide=false
+	_counter_time=0.
 	_float_time=0.
 	air_time=0.
 	air_distance=0.
@@ -145,7 +148,9 @@ func read(data:PackedFloat32Array) -> void:
 	wet=0.
 	sink=0.
 	shear=0.
+	supported=false
 	for i in 4:
+		if data[Rig.PATCH+4*i]>45.: supported=true
 		shear=maxf(shear,data[Rig.PATCH+4*i+1])
 		wet=maxf(wet,data[Rig.PATCH+4*i+2])
 		sink=maxf(sink,data[Rig.PATCH+4*i+3])
@@ -170,9 +175,6 @@ func flight(dt:float) -> void:
 	landed=maxf(0.,landed-dt)
 	var p:=pose.origin
 	air_gap=maxf(0.,p.y-track.field.sample(p.x,p.z).x-.115)
-	var supported:=false
-	for i in 4:
-		if rig[Rig.PATCH+4*i]>45.: supported=true
 	if not supported and (air_time>0. or air_gap>.10) and pose.basis.y.y>.45:
 		if air_time==0.:
 			air_distance=0.
@@ -259,18 +261,24 @@ func max_steer() -> float:
 # still holding the drift button so the driven tyres can spin up.
 func _slide(dt:float,axis:float,pull:bool) -> void:
 	reward_time=maxf(0.,reward_time-dt)
-	_float_time=0. if grounded else _float_time+dt
-	if not pull: _released=false
-	if pull and not _released and _direction==0. and not _catching and grounded and longitudinal>8. and absf(axis)>.2:
+	# Bridge a brief hop without counting unsupported travel as drifting.
+	const AIR_GRACE:=.48
+	_float_time=0. if supported else _float_time+dt
+	if not pull: _held_slide=false
+	if pull and _direction==0. and not _catching and grounded and longitudinal>8. and absf(axis)>.2:
 		_direction=signf(axis)
-		_entry=0.
+		_counter_time=0.
+		_entry=.22 if _held_slide and slip_angle*_direction>.112 else 0.
+		_held_slide=true
 		_drift_rails=boundary_hits
 	if _direction!=0.:
 		_entry+=dt
-		if not pull or axis*_direction<-.2 or longitudinal<5. or _float_time>.28 or absf(slip_angle)>.76 or _drift_rails!=boundary_hits:
+		# A quick correction trims the angle. Sustained opposite lock
+		# catches the slide before a direction change can start.
+		_counter_time=_counter_time+dt if axis*_direction<-.2 else 0.
+		if not pull or _counter_time>=.24 or longitudinal<5. or _float_time>AIR_GRACE or absf(slip_angle)>1.2 or _drift_rails!=boundary_hits:
 			_direction=0.
 			_catching=true
-			_released=true
 	var pressure:=0.
 	if _direction!=0.:
 		pressure=1.-smoothstep(.16,.22,_entry)
@@ -278,18 +286,24 @@ func _slide(dt:float,axis:float,pull:bool) -> void:
 			drifting=true
 			drift_distance=0.
 			reward_time=0.
-	elif pull and not _released and not _catching:
+	elif pull and not _held_slide and not _catching:
 		pressure=1.
 	_rear_pressure=move_toward(_rear_pressure,pressure,dt*18.)
 	if drifting and grounded and absf(slip_angle)>.085 and longitudinal>4.:
 		drift_distance+=speed*dt
-	if _catching and (absf(slip_angle)<.063 or longitudinal<4. or _float_time>.28):
+	if _catching and (absf(slip_angle)<.063 or longitudinal<4. or _float_time>AIR_GRACE):
 		_catching=false
 		if drifting and grounded and longitudinal>4. and drift_distance>=3. and boundary_hits==_drift_rails:
 			drift_reward=minf(1.-nitro,minf(.38,.011*drift_distance))
 			nitro+=drift_reward
 			reward_time=1.35
 		drifting=false
+
+# As yaw builds, progressively restore rear grip. Keep steering available
+# throughout the recovery so a held slide can resume without a new pull.
+func _slide_limit() -> float:
+	var angle:=slip_angle*_direction+.075*maxf(0.,angular.y*_direction)
+	return 1.-smoothstep(.55,.76,angle)
 
 func _rack(dt:float,axis:float) -> float:
 	# An initial tap makes a small correction. Release and reversal are
@@ -301,9 +315,11 @@ func _rack(dt:float,axis:float) -> float:
 	var target:=limit*_turn
 	if _direction!=0. or _catching:
 		var lead:=clampf(.208*pow(24./maxf(12.,speed),.42),.14,.225)
-		var intent:=_direction*lead*(.60+.40*absf(_turn))
+		var intent:=_direction*lead*(.60+.40*_turn*_direction)
 		intent-=_direction*(.115*smoothstep(.29,.58,_direction*slip_angle)+.025*smoothstep(27.,40.,speed))
-		target=clampf(intent-1.03*slip_angle-(.13 if _catching else .09)*angular.y,-.73,.73)
+		var correcting:=_catching or _counter_time>0.
+		intent=0. if correcting else intent*_slide_limit()
+		target=clampf(intent-1.03*slip_angle-(.13 if correcting else .09)*angular.y,-.73,.73)
 	elif assists and longitudinal>5. and absf(slip_angle)>.07:
 		target-=clampf(slip_angle*.42,-.18,.18)*smoothstep(.07,.22,absf(slip_angle))
 	return target
@@ -341,7 +357,7 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 		gas=-stop
 		stop=0.
 	if longitudinal< -1. and input.y>.1: stop=1.
-	if handbrake and _direction==0. and not _released: gas=0.
+	if handbrake and _direction==0. and not _held_slide: gas=0.
 	boosting=input.w>.1 and nitro>.005 and input.y>.15 and stop<.05 and gas>.15 and not handbrake
 	nitro=clampf(nitro+dt*(-.37 if boosting else .024),0.,1.)
 	throttle=absf(gas)
@@ -358,9 +374,9 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	# Command slip speed at the rear contact patches, not a body yaw
 	# impulse. The solver limits the resulting push by drive and load.
 	var power:=0.
-	if _direction!=0. and _rear_pressure==0. and stop==0. and gas>0.:
+	if _direction!=0. and _counter_time==0. and _rear_pressure==0. and stop==0. and gas>0.:
 		var angle:=slip_angle*_direction
-		power=speed*gas*lerpf(.42,.31,smoothstep(.43,.60,angle))
+		power=speed*gas*lerpf(.42,.31,smoothstep(.43,.60,angle))*_slide_limit()
 	_overspeed=move_toward(_overspeed,power,dt*(144. if power>0. else 320.))
 	var front_drive:=acc*lerpf(1.,.78,smoothstep(0.,3.,_overspeed))
 	var u:=Vector4(steer+.003*bend,front_drive,stop,0.)

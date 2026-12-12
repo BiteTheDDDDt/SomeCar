@@ -43,10 +43,14 @@ func handling(r,args:PackedStringArray) -> void:
 	var entry_v:=0.
 	var slowest:=INF
 	var entry_speed:=23. if "--fast" in args else 16.
-	var corner:="--bend" in args
-	var duration:=1.1 if corner else .58
+	var hold:="--hold" in args
+	var corner:="--bend" in args or hold
+	var duration:=2.65 if hold else (1.1 if corner else .58)
+	var corrected:=false
+	var resumed:=false
+	var sustained:=0.
 	key(KEY_W,true)
-	for frame in 600:
+	for frame in 900:
 		if corner and r.travel<104. and start<0.:
 			r.advance(dt,r.driver.pilot(),false,true)
 			await RenderingServer.frame_post_draw
@@ -57,6 +61,15 @@ func handling(r,args:PackedStringArray) -> void:
 			key(turn,true)
 			key(KEY_SPACE,true)
 		var age:float=r.elapsed-start
+		if hold and start>=0.:
+			if age>=.75 and not corrected:
+				key(turn,false)
+				key(opposite,true)
+				corrected=true
+			if age>=.83 and not resumed:
+				key(opposite,false)
+				key(turn,true)
+				resumed=true
 		if start>=0. and age>=duration and not released:
 			released=true
 			key(turn,false)
@@ -71,6 +84,11 @@ func handling(r,args:PackedStringArray) -> void:
 		var car=r.driver
 		slowest=minf(slowest,car.speed)
 		var beta:float=car.slip_angle*direction
+		if hold and corrected and not released:
+			if car.drifting and car.grounded and beta>deg_to_rad(9.): sustained+=dt
+			if not car.drifting:
+				check(false,"Brief correction cancelled a held drift")
+				break
 		if beta>peak_slip and settled<0.: peak_slip=beta
 		if car.drifting: entered=true
 		if car.drifting and beta>.15 and (not corner or age>.86): capture("drift")
@@ -85,8 +103,11 @@ func handling(r,args:PackedStringArray) -> void:
 	print("Drift entry=%.2f m/s min=%.2f retained=%.1f%%"%[entry_v,slowest,100.*slowest/maxf(entry_v,.01)])
 	print("Drift peak=%.1f deg distance=%.2f m catch=%.3f s speed=%.1f reward=%.2f rails=%d"%[rad_to_deg(peak_slip),car.drift_distance,settled,car.speed,car.drift_reward,car.boundary_hits])
 	check(start>0. and entered and released and peak_slip>.15 and peak_slip<.82,"Drift entry or control")
-	if corner: check(car.drift_distance>14. and absf(car.lane.y)<4.,"Sustain slide through first bend")
-	if corner and "--expert" in args:
+	if hold:
+		print("Held slide after correction=%.3f s"%sustained)
+		check(resumed and sustained>1.5 and car.drift_distance>50.,"Sustained slide after correction")
+	elif corner: check(car.drift_distance>14. and absf(car.lane.y)<4.,"Sustain slide through first bend")
+	if corner and not hold and "--expert" in args:
 		check(peak_slip>deg_to_rad(25.) and slowest>.84*entry_v,"Power slide lost angle or momentum")
 	check(settled>=0. and car.drift_distance>=3. and car.reward_time>0. and (car.drift_reward>0. or car.nitro==1.) and r.resets==0 and car.boundary_hits==0,"Drift recovery")
 	r.handle(KEY_BACKSPACE)

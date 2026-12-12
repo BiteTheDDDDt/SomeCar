@@ -149,11 +149,12 @@ try {
         throw "Asynchronous off-road controls failed. See $verify\live.log"
     }
 
-    foreach ($test in 'coast-drift','oasis-drift') {
+    foreach ($test in 'coast-drift','coast-hold','oasis-drift') {
         $frames = Get-OutputFolder (Join-Path $work $test)
         $options = @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
             '--','--race-test','--live','--handling',"--captures=$frames")
         if ($test -eq 'oasis-drift') { $options += @('--desert','--left','--counter') }
+        elseif ($test -eq 'coast-hold') { $options += @('--hold','--expert') }
         # Expert grid clears the first apex in time to measure the slide without a collision.
         else { $options += @('--bend','--expert') }
         Invoke-BuildStage $test $exe $options
