@@ -1,0 +1,432 @@
+extends Node3D
+const Structure=preload("res://addons/somevoxel/gpu/resident/structure.gd")
+const Track=preload("track.gd")
+const Driver=preload("driver.gd")
+const Circuit=preload("../art/circuit.gd")
+const Coast=preload("../art/coast.gd")
+const Coupe=preload("../art/coupe.gd")
+const Freight=preload("../art/freight.gd")
+const Sound=preload("motor_audio.gd")
+const Rivals=preload("rivals.gd")
+const Hud=preload("hud.gd")
+const Test=preload("validation.gd")
+const RECORD:="user://porto_sole.cfg"
+const LAPS:=3
+enum { INTRO, COUNT, RACING, PAUSE, FINISHED }
+var mode:=INTRO
+var prior_mode:=INTRO
+var track:=Track.new()
+var driver:=Driver.new(track)
+var world:=Structure.new()
+var assembly:=Structure.Assembly.new()
+var road:=Circuit.new()
+var coast:=Coast.new()
+var player:=Coupe.new()
+var freight:=Freight.new()
+var sound:=Sound.new()
+var rivals:=Rivals.new()
+var hud:=Hud.new()
+var camera:=Camera3D.new()
+var view:=0
+var cam_dir:=Vector3.RIGHT
+var camera_seed:=true
+var shake:=0.
+var elapsed:=0.
+var lap_start:=0.
+var lap:=1
+var sector:=-1
+var place:=4
+var travel:=0.
+var countdown:=3.
+var best:=0.
+var times:=PackedFloat32Array()
+var popup:=""
+var popup_time:=0.
+var hint:=""
+var notice:=0.
+var wrong:=0.
+var jam:=0.
+var last_stamp:=-1
+var bank:=0.
+var resets:=0
+var muted:=false
+var scripted:=false
+var test_live:=false
+var ready_ok:=false
+var last_rail:=0
+var materials_hit:=PackedInt32Array([0,0,0,0])
+var testing:=false
+var trails:Array[Vector3]=[]
+var trail_mesh:=ImmediateMesh.new()
+var trail_material:=StandardMaterial3D.new()
+var previous_wheels:Array[Vector3]=[]
+
+func _ready() -> void:
+	var args:=OS.get_cmdline_user_args()
+	scripted="--race-test" in args
+	test_live="--live" in args
+	testing=scripted
+	if not RenderingServer.get_rendering_device():
+		push_error("SomeCar requires a GPU with compute support.")
+		get_tree().quit(1)
+		return
+	for node in [world,road,coast,freight,player,rivals,sound,camera]: add_child(node)
+	light_scene()
+	road.build(track)
+	coast.build(track)
+	player.build(Color("#fc361b"),27)
+	rivals.build(track)
+	sound.build(scripted)
+	assembly.set_compound(driver.setup())
+	freight.build(track,assembly)
+	freight.hit.connect(hit_cargo)
+	rivals.bumped.connect(bump)
+	var layer:=CanvasLayer.new()
+	add_child(layer)
+	layer.add_child(hud)
+	hud.build(self)
+	world.state_updated.connect(receive)
+	if not scripted:
+		var file:=ConfigFile.new()
+		if file.load(RECORD)==OK: best=file.get_value("race","best",0.)
+	reset_session(false)
+	ready_ok=world.operational
+	print("Porto Sole length=",track.length_m," breakables=",freight.count," rigid cells=",assembly.bodies.size()/24)
+	if ready_ok and scripted:
+		var test:=Test.new()
+		add_child(test)
+		test.run.call_deferred(self,args)
+
+func light_scene() -> void:
+	var sky:=ProceduralSkyMaterial.new()
+	sky.sky_top_color=Color("#1b75bc")
+	sky.sky_horizon_color=Color("#8fcee9")
+	sky.sky_curve=.17
+	sky.ground_horizon_color=Color("#b8dee9")
+	sky.ground_bottom_color=Color("#7a9bb0")
+	var env:=Environment.new()
+	env.background_mode=Environment.BG_SKY
+	env.sky=Sky.new()
+	env.sky.sky_material=sky
+	env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color=Color("#ccdefa")
+	env.ambient_light_energy=.56
+	env.tonemap_mode=Environment.TONE_MAPPER_ACES
+	env.tonemap_exposure=.78
+	env.ssao_enabled=true
+	env.ssao_radius=.92
+	env.ssao_intensity=2.2
+	env.fog_enabled=true
+	env.fog_density=.00152
+	env.fog_light_color=Color("#a6d8ff")
+	var we:=WorldEnvironment.new()
+	we.environment=env
+	add_child(we)
+	var sun:=DirectionalLight3D.new()
+	add_child(sun)
+	sun.position=Vector3(-60,84,-61)
+	sun.look_at(Vector3.ZERO)
+	sun.light_color=Color("#ffedcc")
+	sun.light_energy=1.49
+	sun.shadow_enabled=true
+	sun.directional_shadow_max_distance=105.
+	sun.shadow_bias=.032
+	sun.shadow_normal_bias=.72
+	camera.current=true
+	camera.near=.11
+	camera.far=980.
+	var tire_marks:=MeshInstance3D.new()
+	add_child(tire_marks)
+	trail_material.albedo_color=Color(.026,.023,.021,.46)
+	trail_material.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA
+	trail_material.cull_mode=BaseMaterial3D.CULL_DISABLED
+	tire_marks.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tire_marks.mesh=trail_mesh
+
+func reset_session(start:bool) -> void:
+	mode=COUNT if start else INTRO
+	driver.nitro=.6
+	driver.boundary_hits=0
+	assembly.set_compound(driver.setup())
+	if not world.initialize(assembly):
+		push_error(world.last_error)
+		get_tree().quit(1)
+		return
+	bank=0.
+	elapsed=0.
+	travel=0.
+	lap_start=0.
+	lap=1
+	sector=-1
+	place=4
+	last_stamp=0
+	last_rail=0
+	materials_hit.fill(0)
+	resets=0
+	countdown=3.
+	wrong=0.
+	jam=0.
+	shake=0.
+	popup_time=0.
+	notice=0.
+	times.clear()
+	trail_mesh.clear_surfaces()
+	trails.clear()
+	previous_wheels.clear()
+	rivals.reset()
+	freight.reset()
+	freight.present(assembly.bodies,PackedFloat32Array())
+	sound.set_paused(false)
+	if start: sound.beep(false)
+	camera_seed=true
+	show_player()
+	follow(0.)
+	hud.queue_redraw()
+
+func recover() -> void:
+	# Retain body IDs, broken joints and permanent set when recovering a car.
+	if mode!=RACING: return
+	var d:=world.debug_snapshot(true)
+	var initial_bodies:=assembly.bodies
+	var initial_links:=assembly.links
+	var initial_rules:=assembly.constitutive
+	assembly.bodies=d.bodies
+	assembly.links=d.links
+	assembly.constitutive=d.plasticity
+	var parked:=clampf(driver.lane.y,-2.6,2.6)
+	if absf(parked)<1.9: parked=-2.35
+	assembly.set_compound(driver.setup(driver.lane.x,parked))
+	var ok:=world.initialize(assembly)
+	assembly.bodies=initial_bodies
+	assembly.links=initial_links
+	assembly.constitutive=initial_rules
+	if not ok:
+		push_error(world.last_error)
+		get_tree().quit(1)
+		return
+	last_stamp=0
+	bank=0.
+	wrong=0.
+	jam=0.
+	shake=0.
+	camera_seed=true
+	previous_wheels.clear()
+	notice=1.3
+	hint="已复位   /   赛道破坏保留"
+	resets+=1
+	show_player()
+
+func hit_cargo(kind:int,weight:float) -> void:
+	if mode!=RACING: return
+	materials_hit[kind]+=1
+	sound.impact(weight,kind)
+	shake=maxf(shake,weight*.068)
+
+func bump(amount:float) -> void:
+	sound.impact(amount,4)
+	shake=maxf(shake,.065*amount)
+
+func receive(data:Dictionary) -> void:
+	if data.tick<=last_stamp or mode!=RACING: return
+	last_stamp=data.tick
+	var current:=driver.lane.x
+	driver.read(data.rig)
+	var broken:=freight.smashed
+	freight.present(data.bodies,data.spalls)
+	if freight.smashed>broken:
+		driver.nitro=minf(1.,driver.nitro+.18*(freight.smashed-broken))
+		popup="撞碎！   氮气 +%d%%"%(18*(freight.smashed-broken))
+		popup_time=.95
+	travel+=track.gap(driver.lane.x,current)
+	show_player()
+	score()
+
+func show_player() -> void:
+	player.transform=driver.pose
+	player.visible=view!=2 or mode==INTRO
+	player.animate(driver.spin,driver.steer,driver.braking,driver.boosting,driver.crush)
+
+func lap_time() -> float:
+	return elapsed-lap_start
+
+func score() -> void:
+	place=1
+	for i in 3:
+		if rivals.progress[i]>travel or rivals.finish_times[i]>0.: place+=1
+	var stage:=floori((travel-track.LINE)/(track.length_m/3.))
+	if stage<=sector: return
+	sector=stage
+	if stage==0:
+		lap_start=elapsed
+		return
+	if stage%3!=0: return
+	var time:=lap_time()
+	times.append(time)
+	if best<=0. or time<best:
+		best=time
+		if not testing:
+			var file:=ConfigFile.new()
+			file.set_value("race","best",best)
+			file.save(RECORD)
+	if scripted: print("Lap ",lap," time=",time," rank=",place," destroyed=",freight.smashed," resets=",resets)
+	if lap==LAPS:
+		mode=FINISHED
+		sound.finish()
+		popup_time=0.
+		notice=0.
+	else:
+		lap+=1
+		lap_start=elapsed
+		popup="第 %d 圈    %s"%[lap-1,hud.timer(time)]
+		popup_time=2.2
+
+func handle(key:int) -> void:
+	if key==KEY_M:
+		muted=not muted
+		sound.set_muted(muted)
+	elif key==KEY_C:
+		view=(view+1)%3
+		camera_seed=true
+		show_player()
+	elif key==KEY_F:
+		driver.assists=not driver.assists
+		notice=1.25
+		hint="驾驶辅助   "+("开启" if driver.assists else "关闭")
+	elif key==KEY_Q and mode in [PAUSE,FINISHED]:
+		reset_session(false)
+	elif key==KEY_BACKSPACE:
+		reset_session(true)
+	elif key in [KEY_ENTER,KEY_KP_ENTER,KEY_W,KEY_UP,KEY_SPACE] and mode in [INTRO,FINISHED]:
+		reset_session(true)
+	elif key in [KEY_ESCAPE,KEY_P]:
+		if mode==PAUSE:
+			mode=prior_mode
+			sound.set_paused(false)
+		elif mode in [COUNT,RACING]:
+			prior_mode=mode
+			mode=PAUSE
+			sound.set_paused(true)
+	elif key==KEY_R: recover()
+	hud.queue_redraw()
+
+func _unhandled_input(event:InputEvent) -> void:
+	if scripted and not test_live: return
+	if event is InputEventKey and event.pressed and not event.echo: handle(event.physical_keycode)
+	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
+		if mode in [INTRO,FINISHED]: handle(KEY_ENTER)
+		elif mode==PAUSE: handle(KEY_ESCAPE)
+
+func key_down(a:Key,b:Key) -> float:
+	return float(Input.is_physical_key_pressed(a) or Input.is_physical_key_pressed(b))
+
+func pad() -> Vector4:
+	return Vector4(key_down(KEY_A,KEY_LEFT)-key_down(KEY_D,KEY_RIGHT),key_down(KEY_W,KEY_UP),
+		key_down(KEY_S,KEY_DOWN),float(Input.is_key_pressed(KEY_SHIFT)))
+
+func _notification(what:int) -> void:
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT and ready_ok and not scripted and mode in [COUNT,RACING]:
+		handle(KEY_ESCAPE)
+
+func follow(dt:float) -> void:
+	var p:=driver.pose.origin
+	var f:=driver.pose.basis.x.slide(Vector3.UP).normalized()
+	var side:=f.cross(Vector3.UP)
+	var aim:=p
+	var eye:=p
+	if mode==INTRO:
+		eye=p-f*6.5+side*3.03+Vector3.UP*1.84
+		aim=p+f*1.31-side*2.37+Vector3.UP*.84
+		camera.fov=40.
+	else:
+		var along:=f.lerp(track.tangent(driver.lane.x+6.),.11).normalized()
+		cam_dir=along if camera_seed else cam_dir.lerp(along,1.-exp(-dt*10.)).normalized()
+		var u:=clampf(driver.speed/39.,0.,1.)
+		match view:
+			0:
+				eye=p-cam_dir*(6.65+.55*u)+Vector3.UP*2.51
+				aim=p+cam_dir*6.7+Vector3.UP*.52
+				camera.fov=52.+4.*u+float(driver.boosting)*3.
+			1:
+				eye=p-cam_dir*9.4+Vector3.UP*5.7
+				aim=p+cam_dir*5.+Vector3.UP*.17
+				camera.fov=50.+u*4.
+			2:
+				eye=p+f*.27+Vector3.UP*1.23
+				aim=p+f*14.+Vector3.UP*.86
+				camera.fov=65.+u*5.
+		if view!=2 and driver.lane.z>4.:
+			var edge:=track.closest(eye)
+			if edge.z>7.4: eye.y+=minf(2.8,(edge.z-7.4)*.96)
+		eye+=shake*Vector3(sin(elapsed*102.),sin(elapsed*151.),sin(elapsed*85.))
+	camera_seed=false
+	camera.position=eye
+	camera.look_at(aim)
+
+func rub_trail() -> void:
+	if driver.skid<.27 or driver.pose.origin.y>.16 or driver.speed<4.:
+		previous_wheels.clear()
+		return
+	var p:=driver.pose.origin-driver.pose.basis.x*1.32
+	p.y=.019
+	var side:=driver.pose.basis.z.slide(Vector3.UP).normalized()
+	var ends:Array[Vector3]=[p+side*.82,p-side*.82]
+	if previous_wheels.is_empty():
+		previous_wheels=ends
+		return
+	if previous_wheels[0].distance_to(ends[0])<.32: return
+	for i in 2:
+		var a:=previous_wheels[i]
+		var b:=ends[i]
+		var d:=side*.108
+		trails.append_array([a-d,a+d,b-d,b-d,a+d,b+d])
+	previous_wheels=ends
+	if trails.size()>1440: trails=trails.slice(12)
+	trail_mesh.clear_surfaces()
+	trail_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES,trail_material)
+	trail_mesh.surface_set_normal(Vector3.UP)
+	for v in trails: trail_mesh.surface_add_vertex(v)
+	trail_mesh.surface_end()
+
+func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
+	if mode==PAUSE: return
+	if mode==COUNT:
+		var prior:=ceili(countdown)
+		countdown-=dt
+		if countdown<=.0001:
+			mode=RACING
+			sound.beep(true)
+		elif ceili(countdown)!=prior: sound.beep(false)
+	elif mode==RACING:
+		bank+=dt*Structure.HZ
+		var steps:=floori(bank)
+		if steps>0:
+			bank-=steps
+			var h:=float(steps)/Structure.HZ
+			elapsed+=h
+			popup_time-=h
+			notice-=h
+			shake*=exp(-10.*h)
+			driver.drive(h,command,drifting,auto)
+			rivals.advance(h,elapsed,driver,travel)
+			if driver.boundary_hits>last_rail:
+				last_rail=driver.boundary_hits
+				bump(.82)
+			var sync:=scripted and not test_live
+			world.step(steps,not sync,driver.controls,driver.force,driver.torque)
+			if sync: receive(world.debug_snapshot())
+			var road_dir:=track.tangent(driver.lane.x)
+			wrong=wrong+h if road_dir.dot(driver.velocity)<-1. else 0.
+			jam=jam+h if driver.pose.basis.y.y<.32 or driver.lane.z>10. else 0.
+			if jam>.72: recover()
+			rub_trail()
+	follow(dt)
+	sound.update(dt,driver.rpm,driver.throttle if mode==RACING else 0.,driver.skid if mode==RACING else 0.,
+		driver.boosting and mode==RACING,driver.speed if mode==RACING else 0.)
+	hud.queue_redraw()
+
+func _process(dt:float) -> void:
+	if not scripted and ready_ok:
+		advance(minf(.05,dt),pad(),Input.is_physical_key_pressed(KEY_SPACE),false)
+
+func _exit_tree() -> void:
+	if is_instance_valid(world): world.shutdown()

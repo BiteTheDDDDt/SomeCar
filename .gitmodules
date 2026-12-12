@@ -1,0 +1,4 @@
+[submodule "somevoxel"]
+	path = somevoxel
+	url = https://github.com/BiteTheDDDDt/SomeVoxel.git
+	branch = main
