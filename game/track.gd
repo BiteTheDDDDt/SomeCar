@@ -25,9 +25,8 @@ var step:=0.
 var cells:={}
 var n:=0
 
-func _init(dunes:=false) -> void:
-	offroad=dunes
-	var knots:=DUNES if offroad else KNOTS
+static func route(dunes:bool) -> Curve3D:
+	var knots:=DUNES if dunes else KNOTS
 	var path:=Curve3D.new()
 	path.bake_interval=.3
 	for i in knots.size()+1:
@@ -37,6 +36,11 @@ func _init(dunes:=false) -> void:
 		var c:Vector3=knots[(k+1)%knots.size()]
 		var axis:=(c-a).normalized()*.34
 		path.add_point(b,-axis*b.distance_to(a),axis*b.distance_to(c))
+	return path
+
+func _init(dunes:=false) -> void:
+	offroad=dunes
+	var path:=route(dunes)
 	length_m=path.get_baked_length()
 	n=ceili(length_m/1.6)
 	step=length_m/n

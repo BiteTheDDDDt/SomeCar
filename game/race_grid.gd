@@ -2,6 +2,7 @@ extends RefCounted
 ## Twelve world-space patches backed by one Z-packed resident grid. A
 ## full-height collar separates each patch from its neighbours in memory.
 const Field := preload("res://game/desert_field.gd")
+const SEED := "res://oasis.grid"
 # Set PITCH to .0375 to use the wider, lower-density patches.
 const PITCH := .025
 const FINE := PITCH==.025
@@ -175,11 +176,23 @@ func _patch(field:Field,region:int,origin:Vector3,columns:PackedInt32Array,posit
 		top=bottom
 	if level==0: _deposit(bins,positions)
 
+static func signature(field:Field) -> int:
+	return hash([SHAPE,PITCH,RIDGES,SAND_PER_PATCH,field.origin,field.pitch,field.size,field.road,field.cells,field.fords])
+
 func build(track) -> Dictionary:
 	assert(LAYER*SHAPE.y<=0x40000000)
 	var field:Field=track.field
-	var signature:=hash([field.origin,field.pitch,field.size,field.road,field.cells,field.fords])
-	if not _cached.is_empty() and signature==_survey_hash: return _cached.duplicate()
+	var survey_hash:=signature(field)
+	if not _cached.is_empty() and survey_hash==_survey_hash: return _cached.duplicate()
+	if FileAccess.file_exists(SEED):
+		var file:=FileAccess.open_compressed(SEED,FileAccess.READ,FileAccess.COMPRESSION_ZSTD)
+		if file:
+			var seed:Variant=file.get_var()
+			if seed is Array and seed.size()==2 and seed[0]==survey_hash and seed[1] is Dictionary:
+				_cached=seed[1]
+				_survey_hash=survey_hash
+				print("Loaded packed grid with ",_cached.positions.size()," particles")
+				return _cached.duplicate()
 	var columns:=PackedInt32Array()
 	columns.resize(LAYER)
 	columns.fill(SHAPE.y)
@@ -207,5 +220,5 @@ func build(track) -> Dictionary:
 	for i in sand_count: kinds[i]=1
 	_cached={"positions":positions,"kinds":kinds,"floor_columns":columns,
 		"grid_origin":ORIGIN,"regions":regions,"region_ends":region_ends}
-	_survey_hash=signature
+	_survey_hash=survey_hash
 	return _cached.duplicate()

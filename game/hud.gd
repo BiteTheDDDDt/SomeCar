@@ -10,6 +10,9 @@ const ICE:=Color("#55e8eb")
 const FAINT:=Color(1.,1.,1.,.22)
 const DRIFT_HELP:="空格 + A / D  起漂      松开空格或反打收车"
 const PACE:=["休闲","竞速","专家"]
+const PREVIEW:=[preload("../art/lineup0.png"),preload("../art/lineup1.png")]
+const LOAD_TEXT:=["准备比赛","生成地形","铺设赛道","车辆就位","启动模拟"]
+var lengths:=PackedFloat32Array()
 var heavy:=SystemFont.new()
 var plain:=SystemFont.new()
 var digital:=SystemFont.new()
@@ -22,7 +25,9 @@ var car
 func build(game) -> void:
 	map_points.clear()
 	if outlines.is_empty():
-		for knots:Array in [game.Track.KNOTS,game.Track.DUNES]:
+		for index in 2:
+			var knots:Array=game.Track.DUNES if index==1 else game.Track.KNOTS
+			lengths.append(game.Track.route(index==1).get_baked_length())
 			var curve:=Curve2D.new()
 			for j in knots.size()+1:
 				var i:=j%knots.size()
@@ -32,8 +37,6 @@ func build(game) -> void:
 				curve.add_point(Vector2(p.x,p.z)*.283,-arm,arm)
 			outlines.append(curve.tessellate())
 	race=game
-	car=game.driver
-	track=game.track
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	heavy.font_names=PackedStringArray(["Arial Black","Bahnschrift","Microsoft YaHei UI","Noto Sans CJK SC"])
@@ -42,6 +45,11 @@ func build(game) -> void:
 	plain.font_weight=610
 	digital.font_names=PackedStringArray(["Bahnschrift","Arial","Microsoft YaHei UI"])
 	digital.font_weight=800
+
+func bind_course() -> void:
+	map_points.clear()
+	car=race.driver
+	track=race.track
 	for i in range(201):
 		map_points.append(map_point(track.length_m*i/200.))
 
@@ -197,6 +205,7 @@ func option_at(p:Vector2) -> int:
 	return 2 if Rect2(47.,544.,430.,66.).has_point(p) else -1
 
 func start() -> void:
+	draw_texture_rect(PREVIEW[race.level],Rect2(0,0,1440,810),false)
 	for i in 150:
 		var alpha:=.94*(1.-smoothstep(14.,149.,float(i)))
 		draw_rect(Rect2(5.*i,0.,5.,810.),Color(.016,.05,.095,alpha))
@@ -225,11 +234,18 @@ func start() -> void:
 		var chosen:bool=i==race.difficulty
 		banner(x,476,102,42,ICE if chosen else DARK,.16)
 		words(x+51.,504,PACE[i],19,DARK if chosen else MILK,heavy,true)
-	banner(44,544,441,66,LIME)
-	words(73,586,"ENTER",23,DARK,heavy)
-	words(222,587,"开始比赛",26,DARK,heavy)
-	words(430,587,"›",34,DARK,heavy)
-	words(56,645,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(track.length_m*3./1000.),18,MILK)
+	if race.mode==race.LOADING:
+		var phase:float=fmod(Time.get_ticks_msec()*.004,TAU)
+		banner(44,544,441,66,DARK)
+		draw_arc(Vector2(95,577),14.,phase,phase+4.8,26,LIME,4.,true)
+		words(250,586,LOAD_TEXT[race.loading_step],24,MILK,heavy,true)
+		for i in 5: banner(362.+18.*i,566.,14.,22.,LIME if i<=race.loading_step else FAINT)
+	else:
+		banner(44,544,441,66,LIME)
+		words(73,586,"ENTER",23,DARK,heavy)
+		words(222,587,"开始比赛",26,DARK,heavy)
+		words(430,587,"›",34,DARK,heavy)
+	words(56,645,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(lengths[race.level]*3./1000.),18,MILK)
 	words(56,682,DRIFT_HELP,18,ICE)
 	words(56,713,"漂移或撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
 	if race.best>0.:
@@ -281,7 +297,7 @@ func readings() -> void:
 
 func _draw() -> void:
 	if not race: return
-	if race.mode==race.INTRO:
+	if race.mode in [race.INTRO,race.LOADING]:
 		start()
 		return
 	race_bar()

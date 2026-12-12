@@ -85,12 +85,24 @@ try {
     $headless = @('--headless', '--path', $project)
     Invoke-BuildStage 'import' $engine ($headless + @('--editor','--import')) -RetryImport
     & (Join-Path $voxel 'tests/verify-resident-imports.ps1') -Project $project
+    Invoke-BuildStage 'grid' $engine ($headless + @('--script',(Join-Path $PSScriptRoot 'tests/bake-grid.gd')))
+    if (!(Test-Path -LiteralPath (Join-Path $project 'oasis.grid') -PathType Leaf)) {
+        throw 'No packed initial layout for Oasis Rally.'
+    }
     $exe = Join-Path $package 'SomeCar.exe'
     Invoke-BuildStage 'export' $engine ($headless + @('--export-release','Windows',$exe))
     if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or (Get-Item -LiteralPath $exe).Length -eq 0 -or
             @(Get-ChildItem -LiteralPath $package -Force).Count -ne 1) {
         throw 'Expected a self-contained SomeCar.exe.'
     }
+
+    $sprint = Get-OutputFolder (Join-Path $work 'sprint')
+    Invoke-BuildStage 'sprint' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+        '--','--race-test','--live','--sprint',"--captures=$sprint")
+    if (!(Select-String -LiteralPath (Join-Path $work 'sprint.log') -SimpleMatch 'Verified SomeCar sprint' -Quiet)) {
+        throw "Menu and sprint test failed. See $verify\sprint.log"
+    }
+    Save-VerificationFile (Join-Path $sprint 'pace.png')
 
     Invoke-BuildStage 'race' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
         '--','--race-test',"--captures=$captures")
@@ -105,7 +117,8 @@ try {
     $desert = Get-OutputFolder (Join-Path $work 'desert')
     Invoke-BuildStage 'oasis' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
         '--','--race-test','--desert',"--captures=$desert")
-    if (!(Select-String -LiteralPath (Join-Path $work 'oasis.log') -SimpleMatch 'Verified SomeCar race' -Quiet)) {
+    if (!(Select-String -LiteralPath (Join-Path $work 'oasis.log') -SimpleMatch 'Verified SomeCar race' -Quiet) -or
+            !(Select-String -LiteralPath (Join-Path $work 'oasis.log') -SimpleMatch 'Loaded packed grid' -Quiet)) {
         throw "The packaged off-road race failed verification. See $verify\oasis.log"
     }
     foreach ($shot in 'start','stream','spray','wall','nose','telemetry','finish') {

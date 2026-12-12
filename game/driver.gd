@@ -7,6 +7,8 @@ const Shell=preload("res://art/coupe.gd")
 const NAMES:=["左前包围","右前包围","引擎盖","左车门","右车门","左后包围","右后包围","尾翼"]
 const COM:=Vector3(0.,.49,0.)
 const KG:=1240.
+# Road speed at the top of each gear, in metres per second.
+const SHIFT_SPEED:=[10.,17.,24.,31.5,40.,51.]
 var rig:=PackedFloat32Array()
 var strikes:=PackedVector4Array()
 var detached:=0
@@ -160,14 +162,25 @@ func read_ahead() -> void:
 	brake_zone=false
 	if longitudinal<6.: return
 	var here:float=track.turn(lane.x,7.)
-	for i in range(6,47,4):
+	# Include reaction time and the changing braking distance at speed.
+	# Find the most restrictive point of the first bend, even if the
+	# approach starts with only mild curvature.
+	var twice_decel:=18. if track.offroad else 27.
+	var buffer:=3.+.35*speed
+	var horizon:=clampi(ceili(buffer+speed*speed/twice_decel),38,120)
+	var safe_squared:=INF
+	for i in range(6,horizon+1,4):
 		var curvature:float=track.turn(lane.x+i,7.)
+		if turn_sign!=0 and curvature*turn_sign<.015: break
 		if absf(curvature)<.023: continue
 		if absf(here)>.02 and here*curvature<0. and i>20: return
 		turn_sign=1 if curvature>0. else -1
-		corner_speed=sqrt((8.7 if track.offroad else 13.)/absf(curvature))
-		brake_zone=speed*speed>corner_speed*corner_speed+maxf(i-5.,0.)*27.
-		break
+		var apex_squared:=(8.7 if track.offroad else 13.)/absf(curvature)
+		var bound:=apex_squared+maxf(i-buffer,0.)*twice_decel
+		if bound<safe_squared:
+			safe_squared=bound
+			corner_speed=sqrt(apex_squared)
+	brake_zone=speed*speed>safe_squared
 
 # A test pilot uses exactly the same tyre inputs and course as a player.
 # Pure pursuit controls steering. Braking looks ahead over the centreline.
@@ -177,8 +190,8 @@ func pilot() -> Vector4:
 	var toward:Vector3=(track.point(lane.x+look)-pose.origin).slide(Vector3.UP)
 	var alpha:=f.signed_angle_to(toward.normalized(),Vector3.UP)
 	var target:=atan2(5.28*sin(alpha),maxf(toward.length(),3.))
-	var limit:=35.
-	for i in 14:
+	var limit:=40.
+	for i in 20:
 		var dist:=float(i)*4.
 		var curvature:=absf(track.turn(lane.x+dist+3.,5.))
 		var v:=sqrt((8.8 if track.offroad else 13.4)/maxf(.005,curvature))
@@ -190,7 +203,7 @@ func pilot() -> Vector4:
 	if track.offroad:
 		var across:=velocity.dot(track.right(lane.x))
 		var drift:=smoothstep(1.1,3.,absf(lane.y+.35*across))
-		limit=minf(limit,lerpf(24.,16.,drift))
+		limit=minf(limit,lerpf(25.,16.,drift))
 		target-=.11*angular.y*drift
 	if absf(lane.y)>3.: limit=minf(limit,16.)
 	var gas:=clampf((limit-speed)*.85,0.,1.)
@@ -240,9 +253,10 @@ func _slide(dt:float,axis:float,pull:bool) -> void:
 func _rack(dt:float,axis:float) -> float:
 	# An initial tap makes a small correction. Release and reversal are
 	# faster than winding on lock. Never steer towards a hidden racing line.
-	var rate:=8.5 if absf(axis)<.05 or axis*_turn<0. else 4.7
+	var fast:=smoothstep(26.,44.,speed)
+	var rate:=8.5 if absf(axis)<.05 or axis*_turn<0. else lerpf(4.7,3.8,fast)
 	_turn=move_toward(_turn,axis,rate*dt)
-	var limit:=clampf(atan2(2.64*(16. if track.offroad else 18.5),maxf(1.,speed*speed)),.042,.54)
+	var limit:=clampf(atan2(2.64*(16. if track.offroad else 18.5),maxf(1.,speed*speed)),.018,.54)
 	var target:=limit*_turn
 	if _direction!=0. or _catching:
 		var lead:=clampf(.145*pow(20./maxf(12.,speed),1.4),.07,.29)
@@ -251,6 +265,19 @@ func _rack(dt:float,axis:float) -> float:
 	elif assists and longitudinal>5. and absf(slip_angle)>.07:
 		target-=clampf(slip_angle*.42,-.18,.18)*smoothstep(.07,.22,absf(slip_angle))
 	return target
+
+func _transmission(dt:float) -> void:
+	# Separate upshift and downshift points prevent hunting under load.
+	var rolling:=absf(longitudinal)
+	if longitudinal<-.8:
+		gear=-1
+	else:
+		gear=maxi(1,gear)
+		while gear<SHIFT_SPEED.size() and rolling>SHIFT_SPEED[gear-1]: gear+=1
+		while gear>1 and rolling<SHIFT_SPEED[gear-2]-1.45: gear-=1
+	var redline:float=SHIFT_SPEED[maxi(0,gear-1)]
+	var revs:=960.+6680.*rolling/redline+510.*throttle
+	rpm=lerpf(rpm,clampf(revs,950.,8250.),1.-exp(-dt*11.))
 
 func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	strikes.clear()
@@ -277,10 +304,13 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	nitro=clampf(nitro+dt*(-.37 if boosting else .024),0.,1.)
 	throttle=absf(gas)
 	braking=stop>.05 or reverse or _rear_pressure>.1
-	var acc:=gas*(13.5-6.2*smoothstep(6.,36.,speed))
-	if track.offroad: acc*=1.23
-	if boosting: acc+=10.
-	if reverse: acc*=.61*(1.-smoothstep(5.,10.,speed))
+	# Carry power farther into the upper gears. Keep a softer map on
+	# loose surfaces and progressively unload drive under the handbrake.
+	var drive_accel:=15.-5.8*smoothstep(9.,44.,speed)
+	if track.offroad: drive_accel=1.23*(14.55-6.65*smoothstep(6.,37.,speed))
+	var acc:=gas*drive_accel
+	if boosting: acc+=11.
+	if reverse: acc=gas*8.2*(1.-smoothstep(5.,10.,speed))
 	var bend:=rig[Rig.DAMAGE]-rig[Rig.DAMAGE+4]
 	acc*=1.-.085*rig[Rig.DAMAGE+8]-.05*clampf(crush/.46,0.,1.)
 	var u:=Vector3(steer+.003*bend,acc,stop)
@@ -288,11 +318,10 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	controls=PackedVector3Array([u,u,v,v])
 	var slip:float=absf(side.dot(velocity))
 	skid=clampf((slip-.45)*.48+_rear_pressure*.62+absf(angular.y)*speed*.012,0.,1.)*smoothstep(2.,10.,speed) if grounded else 0.
-	gear=-1 if longitudinal<-.8 else clampi(1+int(speed/8.4),1,6)
-	rpm=lerpf(rpm,clampf(960.+(speed*760./(1.+.62*(absi(gear)-1)))+750.*throttle,950.,8250.),1.-exp(-dt*7.))
+	_transmission(dt)
 	# Drag through the centre and roll stabilization from the anti-roll bar.
 	var mass:=rig[3]
-	var drag:=.0047+.0014*rig[Rig.DAMAGE+28]+.001*(rig[Rig.DAMAGE+12]+rig[Rig.DAMAGE+16])
+	var drag:=(.0043 if track.offroad else .0041)+.0014*rig[Rig.DAMAGE+28]+.001*(rig[Rig.DAMAGE+12]+rig[Rig.DAMAGE+16])
 	force=-velocity*mass*(.012+drag*speed)
 	var tilt:=pose.basis.y.cross(Vector3.UP)
 	torque=mass*(tilt*(18. if track.offroad else 21.)-angular.slide(Vector3.UP)*(2.3 if track.offroad else 1.55))

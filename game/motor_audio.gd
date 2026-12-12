@@ -142,7 +142,7 @@ func update(delta: float, rpm: float, throttle: float, skid: float, boost: bool,
 		var pitch := _revs/REF_RPM
 		_drive(MOTOR,.081+.054*_revs/8500.+.060*_throttle,pitch)
 		_drive(INTAKE,.018+.126*_throttle,pitch)
-		_drive(ROAD,.115*sqrt(pace)*(.38+.62*paved),.6+pace*.78)
+		_drive(ROAD,(.092*sqrt(pace)+.066*pace*pace)*(.38+.62*paved),.53+pace*1.05)
 		_drive(TYRES,.144*_slip*(.12+.88*paved),.75+.27*pace+.11*_slip)
 		_drive(TURBO,.136*_spool,.70+.34*_spool+.21*pace)
 		_drive(GRAVEL,(.164+.101*wheelspin)*moving*_sand,.71+.62*pace+.19*wheelspin)

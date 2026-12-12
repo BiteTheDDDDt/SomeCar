@@ -15,6 +15,8 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 主菜单按 Tab 或点选对手难度。默认“竞速”，可以切到“休闲”练习路线，或选“专家”挑战更快的弯速。难度在比赛期间固定。三辆对手分别擅长出弯、晚刹和起步。它们会看前后车距和中央路障的位置，机会合适时换线超车。
 
+选关时显示两条赛道的起跑画面。按 Enter 确认后才加载选中的赛道和物理世界，加载完成后开始倒计时。暂停后按 Q 返回选关，同一局中会保留对手难度。
+
 **练习漂移**　先选日湾环线，沿直道加速。第一处右弯开始时，按住 D 和空格约一秒，保持油门。看到出口时松开空格或向左反打。车速超过约 29 km/h 且前后轮都有载荷才能起漂。屏幕下方会显示侧滑角和距离。滑行满 3 米、没有撞护栏并顺利收车，就能补充氮气。
 
 | 按键 | 操作 |
@@ -47,7 +49,9 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 ### 操控与漂移
 
-键盘转向随车速限制最大舵角，短按时逐渐打入，回正和反打更快。油门逐步建立，脚刹停稳后继续按住 S 才会倒车。镜头在侧滑时朝车辆的实际移动方向偏转。
+键盘转向随车速限制最大舵角，短按时逐渐打入，回正和反打更快。油门逐步建立，脚刹停稳后继续按住 S 才会倒车。六个前进挡按纵向速度升降挡，发动机声音跟随转速。速度越高，弯前提示看得越远。车速表使用物理模拟的水平速度。
+
+默认追尾镜头随车速逐渐拉远、降低和拓宽视野，在侧滑时朝车辆的实际移动方向偏转。高速或使用氮气时，画面边缘有轻微的运动模糊。C 可切到高位或车内视角。
 
 SomeVoxel 的滚动支撑可以按制动压力平滑过渡到抱死滑动。玩家车只给后轮启用这项能力，常规脚刹保持在抱死阈值以下。手刹切断后轮驱动，入弯后逐渐放松制动。转向控制器根据侧滑角和偏航角速度调整前轮，车辆的实际运动由接触力决定。公路胎烟、轮迹和漂移表是游戏层反馈。
 
@@ -72,7 +76,9 @@ git submodule update --init --recursive
 ./build-windows.ps1 -Godot 'C:/Godot/Godot_v4.7.2-stable_win64.exe' -Template 'C:/Godot/templates/windows_release_x86_64.exe'
 ```
 
-`build-windows.ps1` 接受 Godot 可执行文件及匹配的 Windows 导出模板路径。本工作区可直接使用默认路径。脚本从空目录重新安装模块，校验着色器导入，导出单文件 EXE，在独立桌面中将两条赛道分别跑完三圈，再校验 ZIP 的 SHA-256。测试过程中不会移动系统鼠标。日志及截图在 `build/verify` 下。
+`build-windows.ps1` 接受 Godot 可执行文件及匹配的 Windows 导出模板路径。本工作区可直接使用默认路径。脚本从空目录重新安装模块，校验着色器导入，调用 `tests/bake-grid.gd` 预计算越野赛道的初始沙水分布，再导出单文件 EXE。车辆和颗粒之间的相互作用在比赛中实时计算。直接从工程运行时，初始布局由后台线程生成。
+
+打包时在独立桌面中检查选关、直道加速、三圈比赛、实时驾驶与漂移，并校验 ZIP 的 SHA-256。测试不会移动系统鼠标。日志及截图在 `build/verify` 下。
 
 ## 回归与录像
 
@@ -81,6 +87,8 @@ git submodule update --init --recursive
 ```powershell
 ./build/windows/SomeCar.exe -- --race-test --captures=C:/Temp/race
 ./build/windows/SomeCar.exe -- --race-test --live --captures=C:/Temp/input
+./build/windows/SomeCar.exe -- --race-test --live --menu
+./build/windows/SomeCar.exe -- --race-test --live --sprint --captures=C:/Temp/sprint
 ./build/windows/SomeCar.exe -- --race-test --live --handling --bend --captures=C:/Temp/turn
 ./build/windows/SomeCar.exe -- --race-test --live --handling --desert --left --counter --captures=C:/Temp/slide
 ./build/windows/SomeCar.exe -- --race-test --desert --film --captures=C:/Temp/movie
@@ -89,3 +97,7 @@ git submodule update --init --recursive
 加上 `--desert` 选择第二关。`--desert --quick` 检查开局的接触、休眠与复位。另加 `--all-regions` 可以对比全量计算时的帧耗时。完整比赛验证三圈、有效赛果、沿途碰撞、零件脱落后的质量守恒、砂水双向作用、氮气、暂停和重开。`--live` 通过 Godot 的输入事件走实时键盘与异步回读路径，验证变线、复位和残骸保留。`--film` 录制倒计时与开局 16 秒。
 
 加上 `--expert` 可用专家难度跑比赛。`--live --handling --bend` 用试车程序驶入第一道公路弯，再用按键输入持续右漂并松开手刹。`--live --handling --desert --left --counter` 检验越野左漂及反打收车。两项均检查侧滑、漂移距离、收车、奖励和重新发车时的状态清理，已纳入 Windows 打包验证。
+
+`--live --menu` 用键盘事件连续切换赛道和对手难度，记录输入处理和绘制耗时，并检查选关期间没有创建赛道或推进模拟。`--live --sprint` 接着在公路关持续按 W 跑完起步 100 米，记录加速、挡位和镜头参数。赛道上有可撞击的障碍物。
+
+两张预览来自游戏自身。场景改动后，运行 `SomeCar.exe --resolution 1920x1080 -- --race-test --bake-menu --captures=C:/Temp/previews`，用生成的 `lineup0.png` 和 `lineup1.png` 更新 `art/` 下的同名文件。

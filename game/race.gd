@@ -14,11 +14,15 @@ const Hud=preload("hud.gd")
 const Test=preload("validation.gd")
 const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg"]
 const LAPS:=3
-enum { INTRO, COUNT, RACING, PAUSE, FINISHED }
+enum { INTRO, LOADING, COUNT, RACING, PAUSE, FINISHED }
 var mode:=INTRO
 var prior_mode:=INTRO
 var level:=-1
 var difficulty:=1
+var loading_step:=0
+var _records:=PackedFloat32Array([0.,0.])
+var _worker:=Thread.new()
+var _assist:=true
 var track:Track
 var driver:Driver
 var world:=preload("race_world.gd").new()
@@ -32,10 +36,13 @@ var freight:Freight
 var sound:=Sound.new()
 var rivals:Rivals
 var hud:=Hud.new()
+var rush:=ColorRect.new()
 var camera:=Camera3D.new()
 var view:=0
 var cam_dir:=Vector3.RIGHT
 var camera_seed:=true
+var camera_speed:=0.
+var camera_boost:=0.
 var shake:=0.
 var elapsed:=0.
 var lap_start:=0.
@@ -79,29 +86,75 @@ func _ready() -> void:
 		return
 	for node in [world,sound,camera]: add_child(node)
 	light_scene()
-	sound.build(scripted)
 	var layer:=CanvasLayer.new()
 	add_child(layer)
+	layer.add_child(rush)
+	rush.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	rush.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	rush.material=ShaderMaterial.new()
+	rush.material.shader=preload("../art/rush.gdshader")
+	rush.hide()
 	layer.add_child(hud)
 	world.state_updated.connect(receive)
+	if not scripted:
+		for i in RECORD.size():
+			var file:=ConfigFile.new()
+			if file.load(RECORD[i])==OK: _records[i]=file.get_value("race","best",0.)
+	hud.build(self)
+	get_viewport().disable_3d=true
 	select_level(0)
-	if ready_ok and scripted:
+	if scripted:
 		var test:=Test.new()
 		add_child(test)
 		test.run.call_deferred(self,args)
 
 func select_level(index:int) -> void:
 	if mode!=INTRO or level==index: return
-	ready_ok=false
-	world.shutdown()
-	var assist:=driver.assists if driver else true
-	if location: location.free()
 	level=index
+	best=_records[index]
+	hud.queue_redraw()
+
+func return_to_menu() -> void:
+	mode=INTRO
+	ready_ok=false
+	sound.set_paused(true)
+	rush.hide()
+	get_viewport().disable_3d=true
+	hud.queue_redraw()
+
+# Only build the selected course after confirmation. The worker owns
+# its curve and terrain data until it has finished the CPU survey.
+static func survey(offroad:bool) -> Array:
+	var course:=Track.new(offroad)
+	var grid:=preload("race_grid.gd").new().build(course) if offroad else {}
+	return [course,grid]
+
+func load_race() -> void:
+	mode=LOADING
+	loading_step=0
+	ready_ok=false
+	hud.queue_redraw()
+	await RenderingServer.frame_post_draw
+	sound.build(scripted)
+	if track and track.offroad==(level==1):
+		begin_race()
+		return
+	world.shutdown()
+	if location: location.free()
+	loading_step=1
+	var data:Array
+	if _worker.start(survey.bind(level==1))==OK:
+		while _worker.is_alive(): await get_tree().process_frame
+		data=_worker.wait_to_finish()
+	else:
+		data=survey(level==1)
+	loading_step=2
+	await RenderingServer.frame_post_draw
 	location=Node3D.new()
 	add_child(location)
-	track=Track.new(level==1)
+	track=data[0]
 	driver=Driver.new(track)
-	driver.assists=assist
+	driver.assists=_assist
 	assembly=Structure.Assembly.new()
 	player=Coupe.new()
 	freight=Freight.new()
@@ -127,6 +180,8 @@ func select_level(index:int) -> void:
 	roost=Roost.new()
 	location.add_child(roost)
 	roost.build(track)
+	loading_step=3
+	await RenderingServer.frame_post_draw
 	player.build(Color("#fc361b"),27)
 	player.set_offroad(track.offroad)
 	rivals.build(track)
@@ -134,13 +189,18 @@ func select_level(index:int) -> void:
 	rivals.set_centres(freight.centres)
 	freight.hit.connect(hit_cargo)
 	rivals.bumped.connect(bump)
-	world.load_track(track,camera)
-	hud.build(self)
-	best=0.
-	if not scripted:
-		var file:=ConfigFile.new()
-		if file.load(RECORD[level])==OK: best=file.get_value("race","best",0.)
-	reset_session(false)
+	world.load_track(track,camera,data[1])
+	hud.bind_course()
+	begin_race()
+
+func begin_race() -> void:
+	loading_step=4
+	hud.queue_redraw()
+	await RenderingServer.frame_post_draw
+	get_viewport().disable_3d=false
+	rivals.difficulty=difficulty
+	driver.assists=_assist
+	reset_session()
 	ready_ok=world.operational
 	print("Circuit ",level+1," length=",track.length_m," breakables=",freight.count," rigid cells=",assembly.bodies.size()/24)
 
@@ -190,10 +250,10 @@ func light_scene() -> void:
 	tire_marks.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tire_marks.mesh=trail_mesh
 
-func reset_session(start:bool) -> void:
+func reset_session() -> void:
 	inspection=false
 	close_up=false
-	mode=COUNT if start else INTRO
+	mode=COUNT
 	driver.nitro=.6
 	driver.boundary_hits=0
 	if not assembly.set_compound(driver.setup()):
@@ -231,7 +291,7 @@ func reset_session(start:bool) -> void:
 	freight.reset()
 	freight.present(assembly.bodies,PackedFloat32Array())
 	sound.set_paused(false)
-	if start: sound.beep(false)
+	sound.beep(false)
 	camera_seed=true
 	show_player()
 	follow(0.)
@@ -323,6 +383,7 @@ func score() -> void:
 	times.append(time)
 	if best<=0. or time<best:
 		best=time
+		_records[level]=time
 		if not testing:
 			var file:=ConfigFile.new()
 			file.set_value("race","best",best)
@@ -341,10 +402,10 @@ func score() -> void:
 
 func choose_pace(index:int) -> void:
 	difficulty=index
-	rivals.difficulty=difficulty
 	hud.queue_redraw()
 
 func handle(key:int) -> void:
+	if mode==LOADING: return
 	if mode==INTRO and key in [KEY_1,KEY_2,KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
 		select_level(0 if key==KEY_1 else (1 if key==KEY_2 else 1-level))
 	elif mode==INTRO and key==KEY_TAB:
@@ -364,22 +425,23 @@ func handle(key:int) -> void:
 		inspection=not inspection
 		camera_seed=true
 		show_player()
-	elif key==KEY_C:
+	elif key==KEY_C and mode!=INTRO:
 		close_up=false
 		inspection=false
 		view=(view+1)%3
 		camera_seed=true
 		show_player()
 	elif key==KEY_F:
-		driver.assists=not driver.assists
+		_assist=not _assist
+		if driver: driver.assists=_assist
 		notice=1.25
-		hint="驾驶辅助   "+("开启" if driver.assists else "关闭")
+		hint="驾驶辅助   "+("开启" if _assist else "关闭")
 	elif key==KEY_Q and mode in [PAUSE,FINISHED]:
-		reset_session(false)
-	elif key==KEY_BACKSPACE:
-		reset_session(true)
-	elif key in [KEY_ENTER,KEY_KP_ENTER,KEY_W,KEY_UP,KEY_SPACE] and mode in [INTRO,FINISHED]:
-		reset_session(true)
+		return_to_menu()
+	elif mode==INTRO and key in [KEY_ENTER,KEY_KP_ENTER,KEY_W,KEY_SPACE]:
+		load_race()
+	elif mode!=INTRO and (key==KEY_BACKSPACE or (mode==FINISHED and key in [KEY_ENTER,KEY_KP_ENTER,KEY_W,KEY_UP,KEY_SPACE])):
+		reset_session()
 	elif key in [KEY_ESCAPE,KEY_P]:
 		if mode==PAUSE:
 			mode=prior_mode
@@ -391,9 +453,12 @@ func handle(key:int) -> void:
 	elif key==KEY_R: recover()
 	hud.queue_redraw()
 
-func _unhandled_input(event:InputEvent) -> void:
+func _input(event:InputEvent) -> void:
 	if scripted and not test_live: return
-	if event is InputEventKey and event.pressed and not event.echo: handle(event.physical_keycode)
+	if event is InputEventKey and event.pressed and not event.echo:
+		var code:int=event.physical_keycode if event.physical_keycode!=KEY_NONE else event.keycode
+		if mode==INTRO and code==KEY_TAB: get_viewport().set_input_as_handled()
+		handle(code)
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		if mode==INTRO:
 			var button:=hud.option_at(event.position)
@@ -431,20 +496,26 @@ func follow(dt:float) -> void:
 		var weight:=smoothstep(3.,10.,driver.longitudinal)*(.23+.55*gap)
 		var along:=f.lerp(motion,weight).normalized()
 		cam_dir=along if camera_seed else cam_dir.lerp(along,1.-exp(-dt*10.)).normalized()
-		var u:=clampf(driver.speed/39.,0.,1.)
+		# Open the view gradually with actual speed. A brief nitrous
+		# release should not snap the lens back on a single frame.
+		var desired:=smoothstep(4.,41.,driver.speed)
+		camera_speed=desired if camera_seed else lerpf(camera_speed,desired,1.-exp(-dt*6.))
+		var boost:=float(driver.boosting)
+		camera_boost=boost if camera_seed else lerpf(camera_boost,boost,1.-exp(-dt*(9. if driver.boosting else 4.)))
+		var u:=camera_speed
 		match view:
 			0:
-				eye=p-cam_dir*(6.65+.55*u)+Vector3.UP*2.51
-				aim=p+cam_dir*6.7+Vector3.UP*.52
-				camera.fov=52.+4.*u+float(driver.boosting)*3.
+				eye=p-cam_dir*(7.15+.61*u)+Vector3.UP*(2.54-.34*u)
+				aim=p+cam_dir*(8.4+2.8*u)+Vector3.UP*(.66+.17*u)
+				camera.fov=55.+11.5*u+4.5*camera_boost
 			1:
-				eye=p-cam_dir*9.4+Vector3.UP*5.7
-				aim=p+cam_dir*5.+Vector3.UP*.17
-				camera.fov=50.+u*4.
+				eye=p-cam_dir*(9.4+.55*u)+Vector3.UP*5.4
+				aim=p+cam_dir*6.3+Vector3.UP*.25
+				camera.fov=52.+u*8.+camera_boost*3.
 			2:
 				eye=p+f*.27+Vector3.UP*1.23
 				aim=p+f*14.+Vector3.UP*.86
-				camera.fov=65.+u*5.
+				camera.fov=67.+u*9.+camera_boost*4.
 		if inspection:
 			eye=p+cam_dir*6.5+side*2.8+Vector3.UP*1.7
 			aim=p+Vector3.UP*.63
@@ -469,6 +540,9 @@ func follow(dt:float) -> void:
 	camera_seed=false
 	camera.position=eye
 	camera.look_at(aim)
+	var intensity:=.43*smoothstep(.7,1.,camera_speed)+.67*camera_boost
+	rush.visible=mode==RACING and not close_up and not inspection and intensity>.02
+	if rush.visible: rush.material.set_shader_parameter("strength",intensity)
 
 func rub_trail() -> void:
 	if driver.skid<.27 or driver.pose.origin.y>.16 or driver.speed<4.:
@@ -539,8 +613,12 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 	hud.queue_redraw()
 
 func _process(dt:float) -> void:
+	if mode==LOADING:
+		hud.queue_redraw()
+		return
 	if not scripted and ready_ok:
 		advance(minf(.05,dt),pad(),Input.is_physical_key_pressed(KEY_SPACE),false)
 
 func _exit_tree() -> void:
+	if _worker.is_started(): _worker.wait_to_finish()
 	if is_instance_valid(world): world.shutdown()

@@ -28,9 +28,9 @@ func _ready() -> void:
 	rigid.state_updated.connect(_receive)
 	matter.state_updated.connect(_materials)
 
-func load_track(track,eye:Camera3D) -> void:
+func load_track(track,eye:Camera3D,materials:Dictionary) -> void:
 	camera=eye
-	bed=Grid.new().build(track) if track.offroad else {}
+	bed=materials
 	hz=120 if track.offroad else Structure.HZ
 	if track.offroad:
 		print("Resident bed ",bed.positions.size()," IDs, sand=",bed.kinds.count(1)," water=",bed.kinds.count(2))

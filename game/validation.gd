@@ -87,31 +87,111 @@ func handling(r,args:PackedStringArray) -> void:
 	if not failed: print("Verified SomeCar handling")
 	get_tree().quit(int(failed))
 
+func sprint(r) -> void:
+	var hundred:=-1.
+	var shift:=0
+	key(KEY_W,true)
+	for frame in 650:
+		r.advance(1./60.,r.pad(),false,false)
+		await RenderingServer.frame_post_draw
+		if r.mode!=r.RACING: continue
+		if r.driver.gear!=shift:
+			shift=r.driver.gear
+			print("Probe gear=",shift," km/h=",r.driver.speed*3.6," rpm=",r.driver.rpm)
+		if hundred<0. and r.driver.speed*3.6>=100.: hundred=r.elapsed
+		if r.travel>=80.: capture("pace")
+		if r.travel>=100.: break
+	key(KEY_W,false)
+	print("Probe sprint 0-100=%.3f s 100m=%.3f s speed=%.1f km/h FOV=%.1f contacts=%d"%[hundred,r.elapsed,r.driver.speed*3.6,r.camera.fov,r.freight.smashed])
+	check(r.travel>=100. and hundred>0. and r.resets==0 and r.driver.boundary_hits==0,"Straight-line run")
+	check(hundred<3.15 and shift>=5 and r.camera.fov>60.,"Acceleration, gearing or chase camera regression")
+	if not failed: print("Verified SomeCar sprint")
+	get_tree().quit(int(failed))
+
+func menu_events(r) -> void:
+	var worst_us:=0
+	var frames:=PackedInt64Array()
+	var expected:int=r.level
+	var pace:int=r.difficulty
+	var initial=r.track
+	var stamp:int=r.world.tick
+	for i in 36:
+		var code:Key=[KEY_2,KEY_TAB,KEY_A,KEY_TAB,KEY_D,KEY_1][i%6]
+		if code==KEY_TAB: pace=(pace+1)%3
+		elif code==KEY_1: expected=0
+		elif code==KEY_2: expected=1
+		else: expected=1-expected
+		var before:=Time.get_ticks_usec()
+		key(code,true)
+		key(code,false)
+		worst_us=maxi(worst_us,Time.get_ticks_usec()-before)
+		await RenderingServer.frame_post_draw
+		frames.append(Time.get_ticks_usec()-before)
+		check(r.mode==r.INTRO and r.level==expected and r.difficulty==pace,"Menu key lost")
+		check(r.track==initial and r.world.tick==stamp,"Selection touched simulation")
+		if failed: break
+	frames.sort()
+	print("Probe menu n=",frames.size()," worst input ms=",worst_us*.001," median frame ms=",frames[frames.size()/2]*.001," p95 frame ms=",frames[floori(.95*frames.size())]*.001)
+	check(worst_us<100000,"Blocking menu handler")
+
+func start_race(r) -> void:
+	var before:=Time.get_ticks_usec()
+	if r.test_live:
+		key(KEY_ENTER,true)
+		key(KEY_ENTER,false)
+	else: r.handle(KEY_ENTER)
+	check(r.mode==r.LOADING,"Load on confirmation")
+	while r.mode==r.LOADING: await get_tree().process_frame
+	check(r.ready_ok and r.mode==r.COUNT and r.world.operational,"Loaded grid")
+	print("Load to grid ms=",(Time.get_ticks_usec()-before)*.001)
+
 func run(r,args:PackedStringArray) -> void:
 	for arg in args:
 		if arg.begins_with("--captures="): out=arg.trim_prefix("--captures=")
 		if arg=="--film": film=true
 		if arg=="--quick": short_run=true
 	var desert:="--desert" in args
+	if "--bake-menu" in args:
+		r.hud.hide()
+		for index in 2:
+			r.select_level(index)
+			await start_race(r)
+			r.mode=r.INTRO
+			r.follow(0.)
+			for i in 5: await RenderingServer.frame_post_draw
+			capture("lineup%d"%r.level)
+		get_tree().quit(int(failed))
+		return
 	var full_grid:="--all-regions" in args
 	r.world.benchmark_all=full_grid
 	for pace in [2,0,1]:
 		r.handle(KEY_TAB)
-		check(r.difficulty==pace and r.rivals.difficulty==pace,"Rival difficulty")
+		check(r.difficulty==pace,"Rival difficulty")
 		check(r.hud.option_at(Vector2(222.+106.*pace,497.))==pace+3,"Difficulty buttons")
+	if r.test_live:
+		for i in 4: await RenderingServer.frame_post_draw
+		await menu_events(r)
+		check(r.track==null and not r.world.operational,"Loading before confirmation")
+		if "--menu" in args:
+			if not failed: print("Verified SomeCar menu")
+			get_tree().quit(int(failed))
+			return
 	if "--expert" in args: r.handle(KEY_TAB)
 	if desert: r.handle(KEY_2)
-	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
-	check(r.level==int(desert) and r.track.offroad==desert,"Select circuit")
 	var tree:=get_tree()
 	for i in 4: await RenderingServer.frame_post_draw
 	capture("start")
-	check(r.freight.count>=60 and r.mode==r.INTRO and r.place==4,"Starting grid")
-	r.handle(KEY_ENTER)
+	check(r.level==int(desert) and r.mode==r.INTRO,"Select circuit")
+	await start_race(r)
+	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
+	check(r.freight.count>=60 and r.track.offroad==desert and r.place==4,"Starting grid")
 	r.handle(KEY_ESCAPE)
 	r.advance(.04,Vector4.ZERO,false,false)
 	check(r.mode==r.PAUSE and r.countdown==3. and r.world.tick==0,"Pause during countdown")
 	r.handle(KEY_ESCAPE)
+	if "--sprint" in args:
+		await sprint(r)
+		return
 	if "--handling" in args:
 		await handling(r,args)
 		return
@@ -280,8 +360,11 @@ func run(r,args:PackedStringArray) -> void:
 	check(r.view==0 and r.muted,"Camera or volume controls")
 	r.handle(KEY_ESCAPE)
 	r.handle(KEY_Q)
-	check(r.mode==r.INTRO,"Return to start")
+	check(r.mode==r.INTRO and not r.ready_ok,"Return to start")
 	r.handle(KEY_1 if desert else KEY_2)
-	check(r.track.offroad!=desert and r.world.operational,"Switch level after race")
+	check(r.level!=int(desert) and r.track.offroad==desert,"Preview should leave the current world alone")
+	if r.test_live:
+		await start_race(r)
+		check(r.track.offroad!=desert,"Switch level after race")
 	if not failed: print("Verified SomeCar race")
 	tree.quit(int(failed))
