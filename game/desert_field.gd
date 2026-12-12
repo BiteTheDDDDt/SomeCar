@@ -5,8 +5,8 @@ const BANK := 23.0
 const LEVEL := [0., 4.42, 3.25, 4.85, 0.]
 const BASIN := [-3.48, -3.18, -3.62, -2.85]
 const DEPTH := [.20, .22, .19, .21]
-const FORD_HALF_LENGTH := 5.15
-const BED_HALF_LENGTH := .85
+const FORD_HALF_LENGTH := 5.85
+const BED_HALF_LENGTH := 1.05
 const FLAT := 22.
 # A signed height selects the side of the road. Low tongues of sand curl
 # inwards from the verge. Three wider crests reach across both wheel paths.
@@ -17,6 +17,15 @@ const BANKS := [
 	Vector4(553.,-.93,13.,.68),Vector4(586.,1.14,15.,-.95),Vector4(625.,-1.03,14.,.85),
 	Vector4(773.,-1.12,14.,-1.06)]
 const CRESTS := [Vector4(45.,1.08,12.,.23),Vector4(412.,1.29,13.,-.17),Vector4(672.,1.08,12.,.21)]
+# Lip station, approach length, rise and end of the landing slope
+# relative to the lip. The first jump clears the crate at 228.8 m.
+const JUMPS := [
+	Vector4(222.,14.,2.32,35.),Vector4(477.,13.,2.03,32.),Vector4(745.,12.,1.88,31.)]
+const HIGH_JUMPS := [
+	Vector4(62.,25.,5.2,78.),Vector4(358.,27.,5.8,76.),
+	Vector4(697.,27.,6.1,78.),Vector4(1014.,26.,5.55,78.)]
+var jumps:=JUMPS
+var stunt:=false
 var origin := Vector2(-195.,-51.)
 var pitch := .75
 var size := Vector2i(541,381)
@@ -85,6 +94,38 @@ func _sandbanks(s:float,d:float) -> float:
 			return absf(shoulder.y)*crest*sweep
 	return 0.
 
+func _jump(s:float,edge:float) -> float:
+	if edge>=12.: return 0.
+	for ramp:Vector4 in jumps:
+		var x:=s-ramp.x
+		if x< -ramp.y or x>ramp.w: continue
+		if stunt:
+			# Give all lanes the same take-off angle. Ease over ten
+			# metres, carry the grade to the lip and round both ends
+			# of the hollow so even a slow car can drive through it.
+			var shoulder:=1.-smoothstep(7.4,12.,edge)
+			if x<=0.:
+				var t:=x+ramp.y
+				var rise:=t*t/20. if t<10. else t-5.
+				return shoulder*ramp.z*rise/(ramp.y-5.)
+			var hollow:=2.62*smoothstep(0.,10.,x)
+			var receiver:=2.85*smoothstep(11.,30.,x)
+			var exit_slope:=(ramp.z+.23)*smoothstep(30.,ramp.w,x)
+			return shoulder*(ramp.z-hollow+receiver-exit_slope)
+		var width:=1.-smoothstep(6.4,12.,edge)
+		if x<=0.:
+			# Ease into a constant grade so both axles have settled by
+			# the lip. All take-off velocity comes from the suspension.
+			var run:=x+ramp.y
+			var advance:=run*run/12. if run<6. else run-3.
+			return width*ramp.z*advance/(ramp.y-3.)
+		# Start the downhill before touchdown. A short convex shelf after
+		# the lip would launch the car again as it turns into the ford.
+		var dip:=.92*smoothstep(0.,5.,x)
+		var landing:=(ramp.z+.12)*smoothstep(10.,ramp.w,x)
+		return width*(ramp.z-dip+1.04*smoothstep(5.,10.,x)-landing)
+	return 0.
+
 # Shallow parabolic channel with a short flat bed. The dry bank eases out
 # with the same tangent as the submerged slope and merges into the hill.
 func _channel(x:float,depth:float,hill:float) -> float:
@@ -124,9 +165,10 @@ func _surface(wx:float,wz:float,uv:Vector2) -> Vector4:
 	var loose:=smoothstep(1.65,6.98,edge+1.52*drift)
 	var crest:=.5+.5*sin(s*.178+uv.x*.28)
 	var rut:=1.-smoothstep(.08,.84,absf(edge-.95))
-	var dune:=_sandbanks(s,uv.x)
+	var dune:=0. if stunt else _sandbanks(s,uv.x)
 	var shoulder:=bank*(.10+.38*drift+.16*crest)
 	h+=finish*dry*(dune+shoulder*(1.-.56*dune)+.052*crest-.022*rut)
+	h+=_jump(s,edge)
 	h+=smoothstep(8.3,13.,edge)*(dry*(1.36+.32*dunes)-.54*(1.-dry))
 	var rim:=smoothstep(12.,BANK,edge)
 	h=lerpf(h,sand,rim)
@@ -138,6 +180,11 @@ func _surface(wx:float,wz:float,uv:Vector2) -> Vector4:
 	return Vector4(h,loose,water,grip)
 
 func build(track) -> void:
+	stunt=track.stunt
+	if stunt:
+		jumps=HIGH_JUMPS
+		origin=Vector2(-129.,-45.)
+		size=Vector2i(577,577)
 	length_m=track.length_m
 	fords.resize(4)
 	for i in 4: fords[i]=length_m*(i+.5)/4.

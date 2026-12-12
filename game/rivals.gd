@@ -32,6 +32,9 @@ var _cooldown := PackedFloat32Array([0.,0.,0.])
 var _dent := PackedFloat32Array([0.,0.,0.])
 var _wear := PackedFloat32Array([0.,0.,0.])
 var _braking := [false,false,false]
+var _height := PackedFloat32Array([0.,0.,0.])
+var _vertical_speed := PackedFloat32Array([0.,0.,0.])
+var _up := PackedVector3Array([Vector3.UP,Vector3.UP,Vector3.UP])
 
 func build(track) -> void:
 	_track = track
@@ -62,13 +65,44 @@ func reset() -> void:
 		_braking[i] = false
 		_present(i)
 
-func _present(i: int) -> void:
+# The lane planner owns horizontal motion. Recover the contact plane from
+# the four tyre footprints so both cross-slope and steering affect lift.
+func _offroad_pose(i: int, dt: float, flat: Basis, origin: Vector3) -> Transform3D:
+	var ax := flat.x*1.32
+	var side := flat.z*.82
+	var nose := origin+ax
+	var tail := origin-ax
+	var fl: float = _track.field.sample(nose.x-side.x,nose.z-side.z).x
+	var fr: float = _track.field.sample(nose.x+side.x,nose.z+side.z).x
+	var rl: float = _track.field.sample(tail.x-side.x,tail.z-side.z).x
+	var rr: float = _track.field.sample(tail.x+side.x,tail.z+side.z).x
+	var support := (fl+fr+rl+rr)*.25+.115
+	var grade := ((fl-rl)+(fr-rr))/(4.*1.32)
+	var bank := ((fr-fl)+(rr-rl))/(4.*.82)
+	var normal := (Vector3.UP-flat.x*grade-flat.z*bank).normalized()
+	var speed := Vector2(_speed[i],_slide[i]).length()
+	# A wheel can push up but cannot pull a car down over a crest. A
+	# zero-length step places the car at rest on the grid during reset.
+	var falling := _height[i]+(_vertical_speed[i]-.5*9.81*dt)*dt
+	if dt<=0. or falling<=support:
+		_height[i] = support
+		_vertical_speed[i] = grade*speed
+	else:
+		_height[i] = falling
+		_vertical_speed[i] -= 9.81*dt
+		var pitch := clampf(_vertical_speed[i]/maxf(speed,5.),-.36,.36)
+		normal = (Vector3.UP-flat.x*pitch).normalized()
+	_up[i] = normal if dt<=0. else _up[i].slerp(normal,1.-exp(-18.*dt)).normalized()
+	var right := flat.x.cross(_up[i]).normalized()
+	origin.y = _height[i]
+	return Transform3D(Basis(_up[i].cross(right),_up[i],right),origin)
+
+func _present(i: int, dt:=0.) -> void:
 	var s := progress[i]
 	var yaw := -atan2(_slide[i],maxf(8.,_speed[i]))
-	var basis: Basis = _track.surface_basis(s,_lane[i])
-	var origin: Vector3 = _track.point(s,_lane[i])
-	if _track.offroad: origin.y += .115
-	_cars[i].transform = Transform3D(basis*Basis(Vector3.UP,yaw),origin)
+	var basis: Basis = _track.basis(s)*Basis(Vector3.UP,yaw)
+	var origin: Vector3 = _track.flat_point(s,_lane[i])
+	_cars[i].transform = _offroad_pose(i,dt,basis,origin) if _track.offroad else Transform3D(basis,origin)
 	var steer := atan(2.64*_track.turn(s+1.5,4.))+yaw
 	_cars[i].animate(_distance[i],steer,_braking[i],false,_dent[i])
 
@@ -111,6 +145,8 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 	# Fixed driver pace for each difficulty. Scaling accelerations with
 	# speed squared keeps the braking distances and corner radii coherent.
 	var pace_factor: float = PACE[clampi(difficulty,0,2)]
+	# Longer, firm approaches in the mountain stage allow higher entry speeds.
+	if _track.stunt: pace_factor *= 1.12
 	var effort := pace_factor*pace_factor
 	var top: float = TOP[i]*pace_factor*(1.-.065*_wear[i])
 	var limit := top
@@ -193,6 +229,7 @@ func _contact(i: int, dt: float, player) -> void:
 	var driver: Transform3D = player.pose
 	var basis: Basis = _track.basis(progress[i])
 	var velocity := basis.x*_speed[i]+basis.z*_slide[i]
+	if _track.offroad: velocity.y = _vertical_speed[i]
 	var contact := Contact.boxes(driver,HALF,player.KG,player.velocity,player.angular,
 		rival,HALF,velocity,Vector4(175.,10.5,168.,.35),.16,minf(.052,dt+.021),
 		Vector2(.31,.07),Vector2(.68,.46),Vector2(1.65,46.))
@@ -243,4 +280,4 @@ func advance(dt: float, elapsed: float, player, travel: float) -> void:
 		if finish_times[i]==0. and old<goal and progress[i]>=goal:
 			var fraction := (progress[i]-goal)/(progress[i]-old)
 			finish_times[i] = maxf(.001,elapsed-dt*fraction)
-		_present(i)
+		_present(i,dt)

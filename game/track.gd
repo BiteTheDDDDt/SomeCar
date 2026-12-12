@@ -15,9 +15,15 @@ const DUNES:=[
 	Vector3(147,0,58), Vector3(101,0,85), Vector3(89,0,120), Vector3(65,0,165),
 	Vector3(25,0,174), Vector3(-19,0,143), Vector3(-64,0,146), Vector3(-119,0,170),
 	Vector3(-151,0,139), Vector3(-140,0,97), Vector3(-90,0,79), Vector3(-68,0,52), Vector3(-46,0,7)]
+# Four 220 m straights and four quarter circles. Split the first
+# straight at the grid to leave room for the last corner to unwind.
+const STUNTS:=[
+	Vector3.ZERO,Vector3(195,0,0),Vector3(257,0,62),Vector3(257,0,282),
+	Vector3(195,0,344),Vector3(-25,0,344),Vector3(-87,0,282),Vector3(-87,0,62),Vector3(-25,0,0)]
 const Field:=preload("res://game/desert_field.gd")
 var field:Field
 var offroad:=false
+var stunt:=false
 var length_m:=0.
 var samples:=PackedVector3Array()
 var headings:=PackedVector3Array()
@@ -25,8 +31,8 @@ var step:=0.
 var cells:={}
 var n:=0
 
-static func route(dunes:bool) -> Curve3D:
-	var knots:=DUNES if dunes else KNOTS
+static func route(dunes:bool,stunt:=false) -> Curve3D:
+	var knots:=STUNTS if stunt else (DUNES if dunes else KNOTS)
 	var path:=Curve3D.new()
 	path.bake_interval=.3
 	for i in knots.size()+1:
@@ -34,13 +40,23 @@ static func route(dunes:bool) -> Curve3D:
 		var a:Vector3=knots[k-1]
 		var b:Vector3=knots[k]
 		var c:Vector3=knots[(k+1)%knots.size()]
-		var axis:=(c-a).normalized()*.34
-		path.add_point(b,-axis*b.distance_to(a),axis*b.distance_to(c))
+		if stunt:
+			# The adjacent straight gives the exact tangent of both arc
+			# endpoints. This also keeps the waterfall on the X axis.
+			var axis:=(b-a).normalized() if k%2==1 else (c-b).normalized()
+			var handle:=62.*4./3.*tan(PI/8.)
+			var incoming:=handle if k>0 and k%2==0 else b.distance_to(a)/3.
+			var outgoing:=handle if k%2==1 else b.distance_to(c)/3.
+			path.add_point(b,-axis*incoming,axis*outgoing)
+		else:
+			var axis:=(c-a).normalized()*.34
+			path.add_point(b,-axis*b.distance_to(a),axis*b.distance_to(c))
 	return path
 
-func _init(dunes:=false) -> void:
-	offroad=dunes
-	var path:=route(dunes)
+func _init(dunes:=false,stunt:=false) -> void:
+	self.stunt=stunt
+	offroad=dunes or stunt
+	var path:=route(dunes,stunt)
 	length_m=path.get_baked_length()
 	n=ceili(length_m/1.6)
 	step=length_m/n

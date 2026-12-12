@@ -14,8 +14,8 @@ const SIDE := SHAPE.x*PITCH
 const BORDER := 10 if FINE else 27
 const END := SHAPE.x-BORDER
 const FORD_HALF := 8.3
-const SAND_PER_PATCH := 180_000 if FINE else 70_000
-const SAND_LAYERS := 7 if FINE else 5
+const SAND_PER_PATCH := 345_000 if FINE else 70_000
+const SAND_LAYERS := 8 if FINE else 5
 const LEVEE := 12 if FINE else 8
 # Station, side of the drift (zero for a full crest), local crest skew.
 # Both grid resolutions keep the physical patches disjoint.
@@ -24,7 +24,7 @@ const RIDGES := [
 	Vector3(412.,0.,-.17),Vector3(459.,1.,.99),Vector3(586.,1.,-.95),
 	Vector3(672.,0.,.21),Vector3(773.,-1.,-1.06)]
 const RANKS := 128
-const LAYER_COST := 10 if FINE else 13
+const LAYER_COST := 8 if FINE else 13
 static var _cached:Dictionary={}
 static var _survey_hash:=0
 
@@ -59,7 +59,7 @@ func _cover(region:int,road:Vector2,loose:float) -> float:
 		u+=ridge.z*d-2.5
 		wave=.19*cos(.838*u+.15*d)
 		u=maxf(0.,absf(u)-5.5)/4.8
-		v=(d+.22*sin(.74*road.y))/3.25
+		v=(d+.22*sin(.74*road.y))/3.95
 	elif ridge.y==0.:
 		u+=ridge.z*d
 		wave=.22*cos(1.4*u+.24*d+.36*sin(d))
@@ -70,7 +70,7 @@ func _cover(region:int,road:Vector2,loose:float) -> float:
 		u+=ridge.z*(d-4.)
 		wave=.24*cos(1.18*u+.35*sin(d*1.25))
 		u/=6.
-		v=(d-1.65)/3.65
+		v=(d-1.65)/4.25
 	return 64.*maxf(0.,1.-u*u-v*v+wave+.09*loose)
 
 # A higher layer always loses priority to its support. Each ridge gets
@@ -177,7 +177,7 @@ func _patch(field:Field,region:int,origin:Vector3,columns:PackedInt32Array,posit
 	if level==0: _deposit(bins,positions)
 
 static func signature(field:Field) -> int:
-	return hash([SHAPE,PITCH,RIDGES,SAND_PER_PATCH,field.origin,field.pitch,field.size,field.road,field.cells,field.fords])
+	return hash([SHAPE,PITCH,RIDGES,SAND_PER_PATCH,SAND_LAYERS,LAYER_COST,field.origin,field.pitch,field.size,field.road,field.cells,field.fords])
 
 func build(track) -> Dictionary:
 	assert(LAYER*SHAPE.y<=0x40000000)
@@ -213,7 +213,10 @@ func build(track) -> Dictionary:
 		regions.append(origin)
 		_patch(field,i,origin,columns,positions)
 		region_ends.append(positions.size())
-		if ford<0: sand_count=positions.size()
+		if ford<0:
+			if positions.size()-sand_count!=SAND_PER_PATCH:
+				push_error("Insufficient room for sand in patch %d"%i)
+			sand_count=positions.size()
 	var kinds:=PackedInt32Array()
 	kinds.resize(positions.size())
 	kinds.fill(2)

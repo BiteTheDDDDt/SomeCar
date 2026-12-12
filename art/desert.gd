@@ -3,7 +3,7 @@ extends "coast.gd"
 ## own terrain, art direction, timing gates and course furniture.
 const OchreField = preload("res://game/desert_field.gd")
 # Leave 4 cm for interpolation at bends so even clipped faces stay
-# outside the 8.3 m strip occupied by simulated water.
+# outside the 8.30 m (8.25 m on Sky Falls) simulated water strip.
 const POND_EDGE := 8.34
 const SKY_BLUE := Color("#04c7ce")
 const ORANGE := Color("#ff562c")
@@ -12,6 +12,8 @@ const BLACK := Color("#142431")
 const BONE := Color("#fff3ce")
 const SAND_SHADER := """
 shader_type spatial;
+uniform vec4 jump_lips;
+uniform bool alpine;
 varying vec2 world_xz;
 varying float road_distance;
 void vertex(){
@@ -49,6 +51,7 @@ void fragment(){
 	float d=road_distance;
 	float s=UV.y;
 	float a=UV.x;
+	float along_footprint=fwidth(s);
 	float edge=smoothstep(5.5,7.2,d+wide*.74+medium*.52-.72);
 	float shore=smoothstep(-.42,.08,water+.14*(medium-.5));
 	vec3 sand=mix(vec3(.86,.39,.109),vec3(.99,.657,.27),.32+.65*wide);
@@ -57,6 +60,14 @@ void fragment(){
 	float fresh=smoothstep(.36,.98,sandy+.18*wide+.10*medium-.14);
 	vec3 dust=sand*vec3(1.,.91,.68)*(1.+close_up*.10*ripples);
 	vec3 road=mix(vec3(.328,.142,.056),dust,.15+.85*fresh);
+	if(alpine){
+		float moss=smoothstep(.17,.78,wide+.16*medium);
+		vec3 rock=mix(vec3(.085,.134,.167),vec3(.26,.365,.371),medium);
+		vec3 grass=mix(vec3(.026,.134,.113),vec3(.128,.34,.146),moss);
+		sand=mix(rock,grass,smoothstep(7.2,10.9,d+1.95*wide)*(.61+.39*moss));
+		road=mix(vec3(.108,.166,.183),vec3(.366,.393,.335),fresh);
+		road*=.72+.34*wide+.18*medium;
+	}
 	if(d<8.5){
 		float row=a+.49*sin(s*.15)+.24*sin(s*.29);
 		float grooves=tire_cut(vec2(row,s),.94,27.);
@@ -69,6 +80,30 @@ void fragment(){
 		if(abs(s-18.)<.925 && d<6.44){
 			float square=mod(floor((s-17.08)/.46)+floor((a+6.44)/.46),2.);
 			road=mix(vec3(.045,.039,.032),vec3(.94,.86,.65),square);
+		}
+		// Paint the survey mesh directly. The tips point uphill, and
+		// the final band follows the lip even on the cambered approach.
+		vec4 ahead=jump_lips-vec4(s);
+		float run=ahead.x>=0.?ahead.x:(ahead.y>=0.?ahead.y:(ahead.z>=0.?ahead.z:ahead.w));
+		if(run>=0. && run<(alpine?22.:11.) && along_footprint<5.){
+			float side=abs(a);
+			float stripe=(alpine?mod(run,11.):run)-.56*side;
+			float line=min(min(abs(stripe-1.8),abs(stripe-4.35)),abs(stripe-6.9));
+			float feather=clamp(.45*along_footprint,.025,.32);
+			float fill=1.-smoothstep(3.35,3.55,side);
+			float wear=.84-.41*fine+.12*wide;
+			vec3 white=alpine?vec3(.85,1.,1.):vec3(1.,.9,.65);
+			vec3 amber=alpine?vec3(.012,.96,.81):vec3(1.,.42,.035);
+			if(alpine){
+				wear=.96-.21*fine;
+				float rail=1.-smoothstep(.3,.38,abs(side-5.25));
+				road=mix(road,mod(run-.48*side,2.)<1.?amber:white,rail*wear);
+			}
+			float rim=1.-smoothstep(.56-feather,.56+feather,line);
+			float ink=1.-smoothstep(.33-feather,.33+feather,line);
+			road=mix(road,vec3(.032,.048,.065),fill*rim*wear);
+			road=mix(road,stripe<3.?amber:white,fill*ink*wear);
+			if(side<6.2 && run<.58) road=mix(road,mod(floor(2.*a),2.)<1.?amber:vec3(.026),wear);
 		}
 	}
 	vec3 ground=mix(road,sand,edge);
@@ -125,6 +160,10 @@ func _layer(label:String,points:PackedVector3Array,normal:PackedVector3Array,
 	var mat:=ShaderMaterial.new()
 	mat.shader=Shader.new()
 	mat.shader.code=code
+	if not uv2.is_empty():
+		var lips:=field.jumps
+		mat.set_shader_parameter("jump_lips",Vector4(lips[0].x,lips[1].x,lips[2].x,lips[3].x if field.stunt else -1.))
+		mat.set_shader_parameter("alpine",field.stunt)
 	var node:=MeshInstance3D.new()
 	node.mesh=mesh
 	node.name=label
@@ -143,6 +182,7 @@ func _ground() -> void:
 	var wet_index:=PackedInt32Array()
 	var w:=field.size.x
 	var h:=field.size.y
+	var pond_edge:=8.29 if field.stunt else POND_EDGE
 	points.resize(w*h)
 	normal.resize(w*h)
 	detail.resize(w*h)
@@ -178,10 +218,10 @@ func _ground() -> void:
 			# bank polygon at the fence, even where the grid runs diagonally.
 			var n:=wet_points.size()
 			var prev:=id-1
-			var a:=absf(uv[prev].x)-POND_EDGE
+			var a:=absf(uv[prev].x)-pond_edge
 			for j:int in [id-w-1,id-w,id,id-1]:
 				var q:=points[j]
-				var b:=absf(uv[j].x)-POND_EDGE
+				var b:=absf(uv[j].x)-pond_edge
 				if (a<0.)!=(b<0.):
 					var rim:=points[prev].lerp(q,a/(a-b))
 					wet_depth.append(Vector2(level-rim.y,0.))
@@ -199,7 +239,7 @@ func _ground() -> void:
 				wet_index.append(j)
 	_layer("Wadi trail",points,normal,uv,detail,index,SAND_SHADER)
 	_layer("Freshwater",wet_points,wet_norm,wet_depth,PackedVector2Array(),wet_index,FORD_SHADER)
-	_panel(Vector3(0.,-6.,91.),X*740.,-Z*740.,Color("#e6a558"))
+	_panel(Vector3(0.,-6.,91.),X*740.,-Z*740.,Color("#346d68") if field.stunt else Color("#e6a558"))
 	_model("Horizon")
 	_put("Horizon",Vector3.ZERO)
 
@@ -210,6 +250,10 @@ func _mesa(style:int) -> void:
 	var rock:=Color("#bc4f2b") if style%2 else Color("#a04329")
 	var tone:=[rock.darkened(.24),rock,Color("#d16c3d"),rock.lightened(.08),rock.darkened(.17),
 		Color("#97462d"),Color("#be633d"),Color("#c4542f"),rock.darkened(.22),Color("#d57a4b"),Color("#ef9454")]
+	if field.stunt:
+		rock=Color("#486370") if style%2 else Color("#40505e")
+		tone=[Color("#24464c"),rock,rock.lightened(.13),rock,rock.darkened(.18),
+			rock,rock.lightened(.14),rock.lightened(.25),rock,Color("#426b66"),Color("#688c74")]
 	var layers:=[Vector2(1.18,-.32),Vector2(1.,.06),Vector2(.80,.21),Vector2(.78,.26),Vector2(.69,.29),
 		Vector2(.65,.57),Vector2(.68,.61),Vector2(.66,.66),Vector2(.58,.88),Vector2(.63,.91),Vector2(.62,.98),Vector2(.53,1.)]
 	for i in sides:
@@ -229,7 +273,7 @@ func _mesa(style:int) -> void:
 				var stone:Color=tone[j-1]
 				_face(prev[n],next[n],next[k],prev[k],stone.darkened(rng.randf()*.08))
 		prev=next.duplicate()
-	for i in sides: _face(next[i],next[(i+1)%sides],Y,Y,Color("#da8342"))
+	for i in sides: _face(next[i],next[(i+1)%sides],Y,Y,Color("#6c9e70") if field.stunt else Color("#da8342"))
 	_model("Red rock%d"%style)
 
 func _desert_plants() -> void:
@@ -342,6 +386,119 @@ func _wetlands() -> void:
 			var point:Vector3=route.point(offset+float(j)-2.5,rng.randf_range(10.8,14.0))
 			_plant("Bush",point,rng.randf_range(.8,1.12))
 
+# The first channel runs along +X. Only the upper pool and the banks
+# are static. The solver owns the sheet spilling onto the road below.
+func _headwater() -> void:
+	var lip:=Vector3(field.fords[0],OchreField.BASIN[0]+OchreField.DEPTH[0]+7.88,-7.3)
+	_box(Vector3(0.,-5.3,-8.3),8.,10.,11.8,Color("#314555"))
+	_box(Vector3(0.,-.31,-3.5),7.4,.62,7.,Color("#567983"))
+	_box(Vector3(0.,-.68,-4.18),7.7,.44,6.88,Color("#3d5964"))
+	for side:float in [-1.,1.]:
+		_box(Vector3(side*3.71,.14,-3.85),.72,.6,7.1,Color("#638276"))
+	for i in 19:
+		var x:=(i-9)*.41
+		var base:=Vector3(x,-10.,-2.85)
+		_beam(base,base+Y*9.2,.73,rng.randf_range(.28,.53),Color("#506977").darkened(rng.randf()*.24),6)
+	_model("Spillway")
+	_put("Spillway",lip)
+	# The water curls over the stone edge to the mouth of the live
+	# particle source at Z = -7.0 and 8 metres above the lower pool.
+	var pool:=PackedVector3Array([lip+Vector3(-3.4,.17,-7.),lip+Vector3(3.4,.17,-7.),
+		lip+Vector3(3.1,.12,.31),lip+Vector3(-3.1,.12,.31)])
+	var depth:=PackedVector2Array([Vector2(.38,0.),Vector2(.38,0.),Vector2(.04,0.),Vector2(.04,0.)])
+	_layer("Upper pool",pool,PackedVector3Array([Y,Y,Y,Y]),depth,PackedVector2Array(),
+		PackedInt32Array([0,1,2,0,2,3]),FORD_SHADER)
+	for side:float in [-1.,1.]:
+		for i in 7:
+			var radius:=rng.randf_range(2.9,5.7)
+			var height:=rng.randf_range(15.,22.)-i*1.37
+			var bank:=Vector3(lip.x+side*(5.8+i*2.2),-4.8,-9.4-radius*1.19)
+			_put("Red rock%d"%(i%4),bank,rng.randf()*TAU,Vector3(radius,height,radius))
+			_plant("Spruce",bank+Y*(height-.43),rng.randf_range(.68,1.17))
+	for i in 9:
+		var cliff:=Vector3(lip.x+(i-4)*5.5,-4.8,-22.7)
+		var height:=rng.randf_range(19.,38.)
+		_put("Red rock%d"%(i%4),cliff,rng.randf()*TAU,Vector3(7.,height,8.))
+
+func _skyline() -> void:
+	# Broken ridgelines and glacial facets above the tree line.
+	var foot:=PackedVector3Array()
+	var snow:=PackedVector3Array()
+	var peak:=Vector3(.14,1.,.13)
+	for i in 14:
+		var ridge:=X.rotated(Y,-TAU*i/14.)*rng.randf_range(.66,1.17)
+		foot.append(ridge)
+		snow.append(ridge.lerp(peak,rng.randf_range(.55,.81))*Vector3(.81,1.,.91))
+	for i in 14:
+		var j:=(i+1)%14
+		_face(foot[j],snow[j],snow[i],foot[i],Color("#69859c").darkened(rng.randf()*.22))
+		_face(snow[j],peak,peak,snow[i],Color("#f2fbff").darkened(rng.randf()*.14))
+	_model("Alps")
+	var center:=Vector3(85.,-8.,172.)
+	# The outer corners are 218 m from centre. Keep even the broadest
+	# mountain base (131 m x 1.17) behind the roadside cliffs.
+	for i in 42:
+		var p:=center+X.rotated(Y,TAU*i/42.)*rng.randf_range(397.,464.)
+		var r:=rng.randf_range(86.,131.)
+		_put("Alps",p,rng.randf()*TAU,Vector3(r,rng.randf_range(82.,173.),r*.83))
+	for i in 8:
+		var p:=center+X.rotated(Y,TAU*i/8.)*51.
+		_put("Alps",p,rng.randf()*TAU,Vector3(78.,rng.randf_range(67.,118.),70.))
+
+func _riverbank() -> void:
+	# Gravel bars lie beyond the particle slabs, leaving the entire lower
+	# pool clear for vehicles and the jet on the left of the first ford.
+	for i in 19:
+		var dir:=X.rotated(Y,TAU*i/19.)
+		var start:=dir*.11-Y*.09
+		var tip:=dir*rng.randf_range(.3,.88)+Y*rng.randf_range(.48,1.18)
+		var edge:=dir.cross(Y)*.087
+		var tint:=Color("#348167").lerp(Color("#b5d75c"),rng.randf())
+		_face(start-edge,start+edge,tip,tip,tint)
+		_face(start+edge,start-edge,tip,tip,tint)
+	_model("Sedge")
+	for station in field.fords:
+		for side:float in [-1.,1.]:
+			if station==field.fords[0] and side<0.: continue
+			for i in 53:
+				var s:=station+rng.randf_range(-17.,17.)
+				var d:=side*rng.randf_range(11.83,14.17)
+				var p:Vector3=route.point(s,d)
+				var width:=rng.randf_range(.39,1.24)
+				_put("River stone",p,rng.randf()*TAU,Vector3(width,width*.91,width*.83))
+				for j in 4:
+					var q:Vector3=route.point(s+rng.randf_range(-1.3,1.3),d+side*rng.randf_range(0.,1.1))
+					_plant("Sedge",q,rng.randf_range(.69,1.34))
+
+func _alpine() -> void:
+	_skyline()
+	for j in 4: _mesa(j)
+	_beam(-Y*.71,Y*3.82,.16,.085,Color("#4b4641"))
+	_beam(Y*.81,Y*3.69,1.33,.025,Color("#124545"),9)
+	_beam(Y*1.91,Y*4.76,1.08,.025,Color("#17605a"),8)
+	_beam(Y*3.01,Y*5.56,.75,.025,Color("#247866"),7)
+	_model("Spruce")
+	_crown(Y*.21,Vector3(1.,.73,.86),Color("#526b72"))
+	_model("River stone")
+	_headwater()
+	for i in 186:
+		var s:float=rng.randf()*route.length_m
+		var side:=1. if i%2 else -1.
+		if side<0. and absf(s-field.fords[0])<22.: continue
+		var r:=rng.randf_range(4.,12.)
+		var p:Vector3=route.flat_point(s,side*rng.randf_range(14.+r*1.3,39.))
+		var height:=rng.randf_range(13.,39.)+6.*cos(.047*s)
+		_put("Red rock%d"%(i%4),p-Y*4.,rng.randf()*TAU,Vector3(r,height,r*.96))
+	for i in 1120:
+		var s:float=rng.randf()*route.length_m
+		if absf(s-field.fords[0])<12.: continue
+		var side:=1. if i%2 else -1.
+		var p:Vector3=route.point(s,side*rng.randf_range(12.4,27.))
+		_plant("Spruce",p-Y*.23,rng.randf_range(.52,1.97))
+		var q:Vector3=route.point(s,side*rng.randf_range(10.3,16.8))
+		_plant("River stone",q-Y*.16,rng.randf_range(.22,1.69))
+	_riverbank()
+
 func _word(b:Basis,center:Vector3,caption:String,height:float,col:Color) -> void:
 	var signboard:=Label3D.new()
 	signboard.font=bold
@@ -360,11 +517,15 @@ func _arch(s:float,section:int) -> void:
 	var key:="Finish%d"%section
 	var main:=section==1
 	var tint:=ORANGE if main else SKY_BLUE
+	if field.stunt: tint=Color("#00eaaf") if main else Color("#28b3ec")
 	var b:Basis=route.basis(s)
 	var p:Vector3=route.point(s)
+	# Boost can carry a car beyond the second landing slope.
+	var clearance:=6. if field.stunt and section==2 else 0.
+	p.y+=clearance
 	for side:float in [-1.,1.]:
 		var z:=side*8.54
-		_box(Vector3(0.,2.48,z),1.06,7.32,.79,BLACK)
+		_box(Vector3(0.,2.48-clearance*.5,z),1.06,7.32+clearance,.79,BLACK)
 		_box(Vector3(0.,.78,z),1.48,2.5,1.06,tint)
 		for j in 8:
 			_box(Vector3(0.,1.94+j*.43,z),1.1,.12,.84,BONE if j%2 else tint)
@@ -389,9 +550,33 @@ func _arch(s:float,section:int) -> void:
 		_face(anchor+Z*.26,anchor-Z*.26,tip,tip,[ORANGE,YELLOW,BONE,SKY_BLUE][i%4])
 	_model(key)
 	_put(key,p,atan2(-b.x.z,b.x.x))
-	_word(b,p+Y*5.83-b.x*.518,"O A S I S    /    R A L L Y" if main else "S E C T O R    0 %d"%section,1.11,BONE)
+	var title:="S K Y    /    F A L L S" if field.stunt else "O A S I S    /    R A L L Y"
+	_word(b,p+Y*5.83-b.x*.518,title if main else "S E C T O R    0 %d"%section,1.11,BONE)
 
 func _fixtures() -> void:
+	# Tall signs stay outside the rails and leave the flight path open.
+	var foot:=1.12 if field.stunt else 0.
+	_box(Y*(1.6-foot*.5),.17,4.55+foot,.18,BLACK)
+	_box(Y*2.68,.18,3.17,1.52,BLACK)
+	_box(Y*4.28,.22,.18,1.56,SKY_BLUE if field.stunt else ORANGE)
+	_box(Y*1.12,.22,.14,1.56,SKY_BLUE)
+	for row in 3:
+		for side:float in [-1.,1.]:
+			var center:=Vector3(-.105,2.14+row*.73,side*.31)
+			var highlight:=Color("#00ffcc") if field.stunt else YELLOW
+			_panel(center,Z*.31-Y*side*.21,Y*.145,highlight if row==2 else BONE)
+	_model("Jump boards")
+	var size_factor:=1.42 if field.stunt else 1.
+	for ramp:Vector4 in field.jumps:
+		var b:Basis=route.basis(ramp.x)
+		for side:float in [-1.,1.]:
+			var p:Vector3=route.point(ramp.x,side*(9.42 if field.stunt else 9.14))
+			if field.stunt:
+				# The verge tapers away from the crown. Set the board
+				# relative to the rail so the text stays above the posts.
+				p.y=route.point(ramp.x,side*8.42).y
+			_put("Jump boards",p,atan2(-b.x.z,b.x.x),Vector3.ONE*size_factor)
+			_word(b,p+(Y*1.50-b.x*.112)*size_factor,"JUMP",.37*size_factor,BONE)
 	for variant in 3:
 		var color:Color=[ORANGE,SKY_BLUE,BLACK][variant]
 		_box(Y*1.93,.078,4.44,.078,BLACK)
@@ -422,11 +607,12 @@ func _boundaries() -> void:
 	for side:float in [-1.,1.]:
 		for i in count:
 			var s:float=route.length_m*i/count
+			if field.stunt and absf(s+1.82-field.fords[0])<12.5: continue
 			var q:Vector3=route.point(route.length_m*(i+1)/count,8.42*side)
 			var p:Vector3=route.point(s,8.42*side)
 			var dir:=(q-p).normalized()
 			var curvature:float=route.turn(s)
-			var strong:=curvature*side>.022
+			var strong:=curvature*side>(.012 if field.stunt else .022)
 			var wet:=field.sample(p.x,p.z).z>.015
 			var yaw:=atan2(-dir.z,dir.x)
 			if not wet and (strong or s<54. or i%19<4):
@@ -457,10 +643,13 @@ func build(track) -> void:
 	bold.font_names=PackedStringArray(["Bahnschrift","Arial Black","Arial"])
 	bold.font_weight=900
 	_ground()
-	_garden()
-	_desert_plants()
-	_place_rocks()
-	_wetlands()
+	if field.stunt:
+		_alpine()
+	else:
+		_garden()
+		_desert_plants()
+		_place_rocks()
+		_wetlands()
 	_fixtures()
 	_boundaries()
 	_finish()

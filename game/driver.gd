@@ -20,7 +20,7 @@ var track
 var pose:=Transform3D.IDENTITY
 var velocity:=Vector3.ZERO
 var angular:=Vector3.ZERO
-var controls:=PackedVector3Array()
+var controls:=PackedVector4Array()
 var force:=Vector3.ZERO
 var torque:=Vector3.ZERO
 var lane:=Vector3.ZERO
@@ -49,12 +49,18 @@ var drift_distance:=0.
 var drift_reward:=0.
 var reward_time:=0.
 var grounded:=false
+var air_time:=0.
+var air_distance:=0.
+var air_peak:=0.
+var air_gap:=0.
+var landed:=0.
 var _turn:=0.
 var _pedal:=0.
 var _reverse_hold:=0.
 var _entry:=0.
 var _direction:=0.
 var _rear_pressure:=0.
+var _overspeed:=0.
 var _catching:=false
 var _released:=false
 var _float_time:=0.
@@ -113,10 +119,16 @@ func setup(s:=0.,offset:=0.) -> Rig:
 	_entry=0.
 	_direction=0.
 	_rear_pressure=0.
+	_overspeed=0.
 	rear_spin=0.
 	_catching=false
 	_released=false
 	_float_time=0.
+	air_time=0.
+	air_distance=0.
+	air_peak=0.
+	air_gap=0.
+	landed=0.
 	drifting=false
 	drift_distance=0.
 	drift_reward=0.
@@ -145,12 +157,33 @@ func read(data:PackedFloat32Array) -> void:
 	speed=Vector2(velocity.x,velocity.z).length()
 	slip_angle=atan2(velocity.dot(pose.basis.z),maxf(1.,longitudinal)) if longitudinal>1. else 0.
 	grounded=data[Rig.PATCH]+data[Rig.PATCH+4]>150. and data[Rig.PATCH+8]+data[Rig.PATCH+12]>150.
-	var travelled:=data[Rig.DISTANCE]-spin
-	rear_spin+=travelled*(1.-smoothstep(.65,1.,_rear_pressure))
-	spin=data[Rig.DISTANCE]
+	spin=.5*(data[Rig.ROLL+1]+data[Rig.ROLL+5])
+	rear_spin=.5*(data[Rig.ROLL+9]+data[Rig.ROLL+13])
 	crush=0.
 	for i in 21: crush=maxf(crush,data[Rig.NODE+i*4+2])
 	lane=track.closest(pose.origin)
+
+# Use the four contact loads and the same surveyed ground as the tyres.
+# Count only unsupported motion. One dangling wheel is not a jump.
+func flight(dt:float) -> void:
+	if not track.offroad: return
+	landed=maxf(0.,landed-dt)
+	var p:=pose.origin
+	air_gap=maxf(0.,p.y-track.field.sample(p.x,p.z).x-.115)
+	var supported:=false
+	for i in 4:
+		if rig[Rig.PATCH+4*i]>45.: supported=true
+	if not supported and (air_time>0. or air_gap>.10) and pose.basis.y.y>.45:
+		if air_time==0.:
+			air_distance=0.
+			air_peak=0.
+			landed=0.
+		air_time+=dt
+		air_distance+=dt*speed
+		air_peak=maxf(air_peak,air_gap)
+	elif air_time>0.:
+		if supported and air_time>.25 and air_peak>.48: landed=1.2
+		air_time=0.
 
 func strike(local:Vector3,contact:Physics.PlanarContact.Result) -> void:
 	if contact.closing<1.7: return
@@ -200,7 +233,17 @@ func pilot() -> Vector4:
 	# start. Leave room to steer on landing and brake before a slide
 	# reaches the verge. Keep boost available on a clear straight.
 	var straight:=limit>32.
-	if track.offroad:
+	if track.stunt:
+		limit=minf(limit,lerpf(31.,18.,smoothstep(1.5,3.,absf(lane.y))))
+	elif track.offroad:
+		# The test driver must finish braking before take-off. Allow for
+		# the distance spent without steering or braking on a curved exit.
+		for ramp:Vector4 in track.field.jumps:
+			var before:=ramp.x-lane.x
+			if before< -ramp.w or before>55.: continue
+			var exit_bend:=absf(track.turn(ramp.x+17.,10.))
+			var safe_sq:=minf(22.*22.,6.2/maxf(.001,exit_bend))
+			limit=minf(limit,sqrt(safe_sq+maxf(0.,before-5.)*14.))
 		var across:=velocity.dot(track.right(lane.x))
 		var drift:=smoothstep(1.1,3.,absf(lane.y+.35*across))
 		limit=minf(limit,lerpf(25.,16.,drift))
@@ -212,9 +255,8 @@ func pilot() -> Vector4:
 func max_steer() -> float:
 	return clampf(1.65*atan(2.64*20./maxf(speed*speed,1.)),.061,.56)
 
-# Hold the rear brake through the first weight transfer, then ease it.
-# The steering rack counters measured body slip. All yaw comes from
-# ground contact, including the transition back to rolling traction.
+# The handbrake starts the rotation. Release it while the driver is
+# still holding the drift button so the driven tyres can spin up.
 func _slide(dt:float,axis:float,pull:bool) -> void:
 	reward_time=maxf(0.,reward_time-dt)
 	_float_time=0. if grounded else _float_time+dt
@@ -225,21 +267,20 @@ func _slide(dt:float,axis:float,pull:bool) -> void:
 		_drift_rails=boundary_hits
 	if _direction!=0.:
 		_entry+=dt
-		if not pull or axis*_direction<-.2 or longitudinal<5. or _float_time>.28 or absf(slip_angle)>.73 or _drift_rails!=boundary_hits:
+		if not pull or axis*_direction<-.2 or longitudinal<5. or _float_time>.28 or absf(slip_angle)>.76 or _drift_rails!=boundary_hits:
 			_direction=0.
 			_catching=true
 			_released=true
 	var pressure:=0.
 	if _direction!=0.:
-		pressure=lerpf(1.,.855,smoothstep(.20,.36,_entry))
-		pressure-=.055*smoothstep(.28,.46,slip_angle*_direction)
+		pressure=1.-smoothstep(.16,.22,_entry)
 		if not drifting and grounded and _entry>.05 and slip_angle*_direction>.112:
 			drifting=true
 			drift_distance=0.
 			reward_time=0.
 	elif pull and not _released and not _catching:
 		pressure=1.
-	_rear_pressure=move_toward(_rear_pressure,pressure,dt*(14. if pressure>_rear_pressure else 7.))
+	_rear_pressure=move_toward(_rear_pressure,pressure,dt*18.)
 	if drifting and grounded and absf(slip_angle)>.085 and longitudinal>4.:
 		drift_distance+=speed*dt
 	if _catching and (absf(slip_angle)<.063 or longitudinal<4. or _float_time>.28):
@@ -259,9 +300,10 @@ func _rack(dt:float,axis:float) -> float:
 	var limit:=clampf(atan2(2.64*(16. if track.offroad else 18.5),maxf(1.,speed*speed)),.018,.54)
 	var target:=limit*_turn
 	if _direction!=0. or _catching:
-		var lead:=clampf(.145*pow(20./maxf(12.,speed),1.4),.07,.29)
-		var intent:=_direction*lead*(.67+.33*absf(_turn))
-		target=clampf(intent-1.03*slip_angle-.09*angular.y,-.54,.54)
+		var lead:=clampf(.208*pow(24./maxf(12.,speed),.42),.14,.225)
+		var intent:=_direction*lead*(.60+.40*absf(_turn))
+		intent-=_direction*(.115*smoothstep(.29,.58,_direction*slip_angle)+.025*smoothstep(27.,40.,speed))
+		target=clampf(intent-1.03*slip_angle-(.13 if _catching else .09)*angular.y,-.73,.73)
 	elif assists and longitudinal>5. and absf(slip_angle)>.07:
 		target-=clampf(slip_angle*.42,-.18,.18)*smoothstep(.07,.22,absf(slip_angle))
 	return target
@@ -300,7 +342,7 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 		stop=0.
 	if longitudinal< -1. and input.y>.1: stop=1.
 	if handbrake and _direction==0. and not _released: gas=0.
-	boosting=input.w>.1 and nitro>.005 and gas>.15 and not handbrake
+	boosting=input.w>.1 and nitro>.005 and input.y>.15 and stop<.05 and gas>.15 and not handbrake
 	nitro=clampf(nitro+dt*(-.37 if boosting else .024),0.,1.)
 	throttle=absf(gas)
 	braking=stop>.05 or reverse or _rear_pressure>.1
@@ -313,9 +355,17 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	if reverse: acc=gas*8.2*(1.-smoothstep(5.,10.,speed))
 	var bend:=rig[Rig.DAMAGE]-rig[Rig.DAMAGE+4]
 	acc*=1.-.085*rig[Rig.DAMAGE+8]-.05*clampf(crush/.46,0.,1.)
-	var u:=Vector3(steer+.003*bend,acc,stop)
-	var v:=Vector3(0.,acc*(1.-smoothstep(0.,.65,_rear_pressure)),maxf(_rear_pressure,.64*stop))
-	controls=PackedVector3Array([u,u,v,v])
+	# Command slip speed at the rear contact patches, not a body yaw
+	# impulse. The solver limits the resulting push by drive and load.
+	var power:=0.
+	if _direction!=0. and _rear_pressure==0. and stop==0. and gas>0.:
+		var angle:=slip_angle*_direction
+		power=speed*gas*lerpf(.42,.31,smoothstep(.43,.60,angle))
+	_overspeed=move_toward(_overspeed,power,dt*(144. if power>0. else 320.))
+	var front_drive:=acc*lerpf(1.,.78,smoothstep(0.,3.,_overspeed))
+	var u:=Vector4(steer+.003*bend,front_drive,stop,0.)
+	var v:=Vector4(0.,acc*(1.-smoothstep(0.,.65,_rear_pressure)),maxf(_rear_pressure,.64*stop),_overspeed)
+	controls=PackedVector4Array([u,u,v,v])
 	var slip:float=absf(side.dot(velocity))
 	skid=clampf((slip-.45)*.48+_rear_pressure*.62+absf(angular.y)*speed*.012,0.,1.)*smoothstep(2.,10.,speed) if grounded else 0.
 	_transmission(dt)

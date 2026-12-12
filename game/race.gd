@@ -12,7 +12,7 @@ const Sound=preload("motor_audio.gd")
 const Rivals=preload("rivals.gd")
 const Hud=preload("hud.gd")
 const Test=preload("validation.gd")
-const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg"]
+const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg","user://sky_falls.cfg"]
 const LAPS:=3
 enum { INTRO, LOADING, COUNT, RACING, PAUSE, FINISHED }
 var mode:=INTRO
@@ -20,7 +20,8 @@ var prior_mode:=INTRO
 var level:=-1
 var difficulty:=1
 var loading_step:=0
-var _records:=PackedFloat32Array([0.,0.])
+var _records:=PackedFloat32Array([0.,0.,0.])
+var _loaded:=-1
 var _worker:=Thread.new()
 var _assist:=true
 var track:Track
@@ -43,6 +44,7 @@ var cam_dir:=Vector3.RIGHT
 var camera_seed:=true
 var camera_speed:=0.
 var camera_boost:=0.
+var camera_lift:=0.
 var shake:=0.
 var elapsed:=0.
 var lap_start:=0.
@@ -124,9 +126,13 @@ func return_to_menu() -> void:
 
 # Only build the selected course after confirmation. The worker owns
 # its curve and terrain data until it has finished the CPU survey.
-static func survey(offroad:bool) -> Array:
-	var course:=Track.new(offroad)
-	var grid:=preload("race_grid.gd").new().build(course) if offroad else {}
+static func survey(index:int) -> Array:
+	var course:=Track.new(index>0,index==2)
+	var grid:Dictionary
+	match index:
+		0: grid=preload("coastal_grid.gd").new().build(course)
+		1: grid=preload("race_grid.gd").new().build(course)
+		2: grid=preload("falls_grid.gd").new().build(course)
 	return [course,grid]
 
 func load_race() -> void:
@@ -136,18 +142,18 @@ func load_race() -> void:
 	hud.queue_redraw()
 	await RenderingServer.frame_post_draw
 	sound.build(scripted)
-	if track and track.offroad==(level==1):
+	if _loaded==level:
 		begin_race()
 		return
 	world.shutdown()
 	if location: location.free()
 	loading_step=1
 	var data:Array
-	if _worker.start(survey.bind(level==1))==OK:
+	if _worker.start(survey.bind(level))==OK:
 		while _worker.is_alive(): await get_tree().process_frame
 		data=_worker.wait_to_finish()
 	else:
-		data=survey(level==1)
+		data=survey(level)
 	loading_step=2
 	await RenderingServer.frame_post_draw
 	location=Node3D.new()
@@ -190,6 +196,7 @@ func load_race() -> void:
 	freight.hit.connect(hit_cargo)
 	rivals.bumped.connect(bump)
 	world.load_track(track,camera,data[1])
+	_loaded=level
 	hud.bind_course()
 	begin_race()
 
@@ -337,11 +344,13 @@ func bump(amount:float) -> void:
 
 func receive(data:Dictionary) -> void:
 	if data.tick<=last_stamp or mode!=RACING: return
+	var dt:float=float(data.tick-last_stamp)/Structure.HZ
 	last_stamp=data.tick
 	world.contacts(data)
 	var current:=driver.lane.x
 	var previous:=driver.rig
 	driver.read(data.rig)
+	driver.flight(dt)
 	for i in 8:
 		var k:=Driver.Rig.PART+i*16+3
 		if previous[k]<=0. and data.rig[k]>0.:
@@ -406,8 +415,11 @@ func choose_pace(index:int) -> void:
 
 func handle(key:int) -> void:
 	if mode==LOADING: return
-	if mode==INTRO and key in [KEY_1,KEY_2,KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
-		select_level(0 if key==KEY_1 else (1 if key==KEY_2 else 1-level))
+	if mode==INTRO and key in [KEY_1,KEY_2,KEY_3]:
+		select_level(key-KEY_1)
+	elif mode==INTRO and key in [KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
+		var step:=-1 if key in [KEY_A,KEY_LEFT,KEY_UP] else 1
+		select_level(posmod(level+step,RECORD.size()))
 	elif mode==INTRO and key==KEY_TAB:
 		choose_pace((difficulty+1)%3)
 	elif key==KEY_F3:
@@ -462,8 +474,8 @@ func _input(event:InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		if mode==INTRO:
 			var button:=hud.option_at(event.position)
-			if button>=3: choose_pace(button-3)
-			elif button==2: handle(KEY_ENTER)
+			if button==6: handle(KEY_ENTER)
+			elif button>=3: choose_pace(button-3)
 			elif button>=0: select_level(button)
 		elif mode==FINISHED: handle(KEY_ENTER)
 		elif mode==PAUSE: handle(KEY_ESCAPE)
@@ -493,7 +505,7 @@ func follow(dt:float) -> void:
 		# Keep the exit in view while the body rotates across the road.
 		var motion:=driver.velocity.slide(Vector3.UP).normalized()
 		var gap:=smoothstep(.04,.31,absf(driver.slip_angle))
-		var weight:=smoothstep(3.,10.,driver.longitudinal)*(.23+.55*gap)
+		var weight:=smoothstep(3.,10.,driver.longitudinal)*(.23+.70*gap)
 		var along:=f.lerp(motion,weight).normalized()
 		cam_dir=along if camera_seed else cam_dir.lerp(along,1.-exp(-dt*10.)).normalized()
 		# Open the view gradually with actual speed. A brief nitrous
@@ -523,9 +535,14 @@ func follow(dt:float) -> void:
 		if track.field:
 			var slope:=clampf(driver.pose.basis.x.y,-.17,.17)
 			var ground_eye:=track.field.sample(eye.x,eye.z).x
-			aim.y+=slope*(0. if inspection else (14. if view==2 else 5.))
+			var lift:=smoothstep(.08,.34,driver.air_time)
+			camera_lift=lift if camera_seed else lerpf(camera_lift,lift,1.-exp(-dt*7.))
+			aim.y+=slope*(0. if inspection else (14. if view==2 else 5.))*(1.-camera_lift)
 			if view!=2:
 				eye.y=maxf(ground_eye+1.32,eye.y+(4. if inspection else -3.5)*slope)
+				if not inspection:
+					eye+=camera_lift*(Vector3.UP*1.45-cam_dir*1.1)
+					aim.y-=camera_lift*minf(2.8,driver.air_gap*.63)
 		if close_up:
 			var outside:float=-1. if driver.lane.y>2.5 else 1.
 			eye=p-cam_dir*4.64+side*outside*4.42+Vector3.UP*1.28

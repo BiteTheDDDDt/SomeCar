@@ -86,8 +86,10 @@ try {
     Invoke-BuildStage 'import' $engine ($headless + @('--editor','--import')) -RetryImport
     & (Join-Path $voxel 'tests/verify-resident-imports.ps1') -Project $project
     Invoke-BuildStage 'grid' $engine ($headless + @('--script',(Join-Path $PSScriptRoot 'tests/bake-grid.gd')))
-    if (!(Test-Path -LiteralPath (Join-Path $project 'oasis.grid') -PathType Leaf)) {
-        throw 'No packed initial layout for Oasis Rally.'
+    foreach ($layout in 'oasis.grid','falls.grid') {
+        if (!(Test-Path -LiteralPath (Join-Path $project $layout) -PathType Leaf)) {
+            throw "No packed initial layout for $layout."
+        }
     }
     $exe = Join-Path $package 'SomeCar.exe'
     Invoke-BuildStage 'export' $engine ($headless + @('--export-release','Windows',$exe))
@@ -121,11 +123,24 @@ try {
             !(Select-String -LiteralPath (Join-Path $work 'oasis.log') -SimpleMatch 'Loaded packed grid' -Quiet)) {
         throw "The packaged off-road race failed verification. See $verify\oasis.log"
     }
-    foreach ($shot in 'start','stream','spray','wall','nose','telemetry','finish') {
+    foreach ($shot in 'start','stream','spray','wall','nose','telemetry','ramp','flight','finish') {
         $source = Join-Path $desert "$shot.png"
         $target = Join-Path $verify "oasis-$shot.png"
         Assert-OutputFile $target
         Copy-Item -LiteralPath $source -Destination $target -Force
+    }
+
+    $sky = Get-OutputFolder (Join-Path $work 'sky')
+    Invoke-BuildStage 'sky' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+        '--','--race-test','--sky',"--captures=$sky")
+    if (!(Select-String -LiteralPath (Join-Path $work 'sky.log') -SimpleMatch 'Verified SomeCar race' -Quiet) -or
+            !(Select-String -LiteralPath (Join-Path $work 'sky.log') -SimpleMatch 'Loaded packed falls grid' -Quiet)) {
+        throw "The packaged mountain race failed verification. See $verify\sky.log"
+    }
+    foreach ($shot in 'start','ramp','flight','falls','lip','curtain','finish') {
+        $target = Join-Path $verify "sky-$shot.png"
+        Assert-OutputFile $target
+        Copy-Item -LiteralPath (Join-Path $sky "$shot.png") -Destination $target -Force
     }
 
     Invoke-BuildStage 'live' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
@@ -139,7 +154,8 @@ try {
         $options = @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
             '--','--race-test','--live','--handling',"--captures=$frames")
         if ($test -eq 'oasis-drift') { $options += @('--desert','--left','--counter') }
-        else { $options += '--bend' }
+        # Expert grid clears the first apex in time to measure the slide without a collision.
+        else { $options += @('--bend','--expert') }
         Invoke-BuildStage $test $exe $options
         if (!(Select-String -LiteralPath (Join-Path $work "$test.log") -SimpleMatch 'Verified SomeCar handling' -Quiet)) {
             throw "Drift verification failed. See $verify\$test.log"

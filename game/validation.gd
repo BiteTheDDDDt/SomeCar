@@ -40,6 +40,8 @@ func handling(r,args:PackedStringArray) -> void:
 	var entered:=false
 	var released:=false
 	var counter:="--counter" in args
+	var entry_v:=0.
+	var slowest:=INF
 	var entry_speed:=23. if "--fast" in args else 16.
 	var corner:="--bend" in args
 	var duration:=1.1 if corner else .58
@@ -51,6 +53,7 @@ func handling(r,args:PackedStringArray) -> void:
 			continue
 		if (corner or r.driver.speed>entry_speed) and start<0.:
 			start=r.elapsed
+			entry_v=r.driver.speed
 			key(turn,true)
 			key(KEY_SPACE,true)
 		var age:float=r.elapsed-start
@@ -66,6 +69,7 @@ func handling(r,args:PackedStringArray) -> void:
 		await RenderingServer.frame_post_draw
 		if r.mode!=r.RACING or start<0.: continue
 		var car=r.driver
+		slowest=minf(slowest,car.speed)
 		var beta:float=car.slip_angle*direction
 		if beta>peak_slip and settled<0.: peak_slip=beta
 		if car.drifting: entered=true
@@ -78,9 +82,12 @@ func handling(r,args:PackedStringArray) -> void:
 		if settled>=0. or age>duration+.65: break
 	for code in [KEY_W,KEY_A,KEY_D,KEY_SPACE]: key(code,false)
 	var car=r.driver
+	print("Drift entry=%.2f m/s min=%.2f retained=%.1f%%"%[entry_v,slowest,100.*slowest/maxf(entry_v,.01)])
 	print("Drift peak=%.1f deg distance=%.2f m catch=%.3f s speed=%.1f reward=%.2f rails=%d"%[rad_to_deg(peak_slip),car.drift_distance,settled,car.speed,car.drift_reward,car.boundary_hits])
 	check(start>0. and entered and released and peak_slip>.15 and peak_slip<.82,"Drift entry or control")
 	if corner: check(car.drift_distance>14. and absf(car.lane.y)<4.,"Sustain slide through first bend")
+	if corner and "--expert" in args:
+		check(peak_slip>deg_to_rad(25.) and slowest>.84*entry_v,"Power slide lost angle or momentum")
 	check(settled>=0. and car.drift_distance>=3. and car.reward_time>0. and (car.drift_reward>0. or car.nitro==1.) and r.resets==0 and car.boundary_hits==0,"Drift recovery")
 	r.handle(KEY_BACKSPACE)
 	check(not car.drifting and car.drift_distance==0. and car.reward_time==0.,"Drift reset")
@@ -116,11 +123,12 @@ func menu_events(r) -> void:
 	var initial=r.track
 	var stamp:int=r.world.tick
 	for i in 36:
-		var code:Key=[KEY_2,KEY_TAB,KEY_A,KEY_TAB,KEY_D,KEY_1][i%6]
+		var code:Key=[KEY_2,KEY_TAB,KEY_3,KEY_A,KEY_D,KEY_1][i%6]
 		if code==KEY_TAB: pace=(pace+1)%3
 		elif code==KEY_1: expected=0
 		elif code==KEY_2: expected=1
-		else: expected=1-expected
+		elif code==KEY_3: expected=2
+		else: expected=posmod(expected+(1 if code==KEY_D else -1),3)
 		var before:=Time.get_ticks_usec()
 		key(code,true)
 		key(code,false)
@@ -150,11 +158,13 @@ func run(r,args:PackedStringArray) -> void:
 		if arg.begins_with("--captures="): out=arg.trim_prefix("--captures=")
 		if arg=="--film": film=true
 		if arg=="--quick": short_run=true
-	var desert:="--desert" in args
+	var sky:="--sky" in args
+	var desert:="--desert" in args or sky
+	var index:=2 if sky else int(desert)
 	if "--bake-menu" in args:
 		r.hud.hide()
-		for index in 2:
-			r.select_level(index)
+		for option in range(2 if sky else 0,3):
+			r.select_level(option)
 			await start_race(r)
 			r.mode=r.INTRO
 			r.follow(0.)
@@ -177,14 +187,14 @@ func run(r,args:PackedStringArray) -> void:
 			get_tree().quit(int(failed))
 			return
 	if "--expert" in args: r.handle(KEY_TAB)
-	if desert: r.handle(KEY_2)
+	r.handle(KEY_1+index)
 	var tree:=get_tree()
 	for i in 4: await RenderingServer.frame_post_draw
 	capture("start")
-	check(r.level==int(desert) and r.mode==r.INTRO,"Select circuit")
+	check(r.level==index and r.mode==r.INTRO,"Select circuit")
 	await start_race(r)
 	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
-	check(r.freight.count>=60 and r.track.offroad==desert and r.place==4,"Starting grid")
+	check(r.freight.count>=60 and r.track.offroad==desert and r.track.stunt==sky and r.place==4,"Starting grid")
 	r.handle(KEY_ESCAPE)
 	r.advance(.04,Vector4.ZERO,false,false)
 	check(r.mode==r.PAUSE and r.countdown==3. and r.world.tick==0,"Pause during countdown")
@@ -204,6 +214,9 @@ func run(r,args:PackedStringArray) -> void:
 	var max_sink:=0.
 	var lost:=0
 	var max_height:=-INF
+	var flights:=PackedInt32Array()
+	if desert: flights.resize(r.track.field.jumps.size())
+	var previous_air:=0.
 	var min_height:=INF
 	var used_boost:=false
 	var steered:=false
@@ -244,6 +257,23 @@ func run(r,args:PackedStringArray) -> void:
 			break
 		var s:float=r.travel
 		var v:float=r.driver.speed
+		if desert:
+			var station:float=r.driver.lane.x
+			if previous_air>.18 and r.driver.air_time==0.:
+				print("Probe jump s=%.2f airtime=%.2f peak=%.2f span=%.2f v=%.2f offset=%.2f"%[station,previous_air,r.driver.air_peak,r.driver.air_distance,v,r.driver.lane.y])
+				for i in r.track.field.jumps.size():
+					var ramp:Vector4=r.track.field.jumps[i]
+					if station>ramp.x and station<ramp.x+ramp.w+10. and r.driver.landed>0.: flights[i]+=1
+			previous_air=r.driver.air_time
+			if sky:
+				if s>34.: capture("ramp")
+				if previous_air>.49 and r.driver.air_gap>2. and station>62. and station<135.: capture("flight")
+				if s>139.: capture("falls")
+				if s>154.: capture("lip")
+				if s>159.: capture("curtain")
+			else:
+				if previous_air>.26 and r.driver.air_gap>.62 and station>216. and station<252.: capture("flight")
+				if s>201.: capture("ramp")
 		var lateral:float=r.driver.lane.y
 		max_wet=maxf(max_wet,r.driver.wet)
 		max_sink=maxf(max_sink,r.driver.sink)
@@ -316,20 +346,24 @@ func run(r,args:PackedStringArray) -> void:
 		if s>next_gate*100.:
 			next_gate+=1
 			check(absf(r.track.gap(s,r.driver.lane.x))<.05,"Progress inconsistent")
-		if (r.test_live and s>(119. if desert else 76.)) or (short_run and s>168.) or (film and r.elapsed>16.): break
+		if (r.test_live and s>(174. if sky else (119. if desert else 76.))) or (short_run and s>168.) or (film and r.elapsed>16.): break
 	print("Race frames=",drawn," mean frame ms=",micros*.001/maxi(1,drawn)," live=",r.test_live)
 	print("Rivals at ",r.travel," m: ",r.rivals.progress," finishes=",r.rivals.finish_times)
 	print("Run frames=",frame," time=",r.elapsed," max_speed=",peak," max_offset=",worst,
 		" contacts=",r.freight.smashed," resets=",r.resets," first=",first," rank=",r.place," laps=",r.times," materials=",r.materials_hit)
 	print("Depth=",max_wet," sink=",max_sink," deltaY=",max_height-min_height," crush=",r.driver.crush," wear=",r.driver.rig.slice(320,352))
 	if desert:
+		print("Probe jump landings=",flights)
 		print("Active ID peak=",r.world.peak," of ",r.world.bed.positions.size())
 		check(r.world.peak>0 and (r.world.peak==r.world.bed.positions.size())==full_grid,"Missing material sleep")
 		print("Carrier exchanges sand=",r.world.totals[0]," water=",r.world.totals[1]," absolute impulse Ns=",r.world.totals[2]/256.)
 		if not r.test_live or r.travel>118.:
 			check(max_wet>.095 and max_sink>.003 and max_height-min_height>.45,"Terrain contact")
 			check(r.world.totals[0]>0 and r.world.totals[1]>0 and r.world.totals[2]>0,"No two-way material exchange")
-	check(first>0. and r.freight.smashed>=2 and peak>18. and r.resets==0,"Contact, speed or recovery regression")
+	else:
+		print("Probe coastal sand total=",r.world.bed.positions.size()," exchanges=",r.world.totals[0])
+		check(r.world.totals[0]>0,"Coast never touched sand")
+	check(first>0. and r.freight.smashed>=(1 if sky else 2) and peak>18. and r.resets==0,"Contact, speed or recovery regression")
 	if film: check(r.sound.save_wav(out.path_join("audio.wav"))==OK,"Audio output")
 	elif short_run or r.test_live:
 		if r.test_live:
@@ -342,7 +376,7 @@ func run(r,args:PackedStringArray) -> void:
 		var stamp:int=r.world.tick
 		var contacts:PackedInt32Array=latest.exchange.slice(13,16)
 		r.handle(KEY_R)
-		check(r.world.tick==stamp and (not desert or r.world.totals==contacts),"Recovery rebuilt the simulation")
+		check(r.world.tick==stamp and r.world.totals==contacts,"Recovery rebuilt the simulation")
 		check(r.driver.rig.slice(r.driver.Rig.NODE,r.driver.Rig.PATCH)==retained,"Recovery lost bodywork damage")
 		check(r.world.operational and r.resets==1 and r.freight.smashed>=old,"Recovery reset damage")
 		for k in 12:
@@ -350,6 +384,8 @@ func run(r,args:PackedStringArray) -> void:
 			await RenderingServer.frame_post_draw
 		check(r.last_stamp>stamp and r.freight.smashed>=old,"Recovery changed obstacle state")
 	else:
+		if desert:
+			for i in flights.size(): check(flights[i]>0,"No landing after ramp %d"%(i+1))
 		check(lost>0 and r.driver.crush>.001,"Vehicle failed to deform or release panels")
 		check(r.mode==r.FINISHED and r.times.size()==3 and r.sector==9 and used_boost,"Three-lap finish")
 		check(r.place>=1 and r.place<=4 and r.best>0. and r.freight.smashed>=6,"Race scoring")
@@ -362,7 +398,7 @@ func run(r,args:PackedStringArray) -> void:
 	r.handle(KEY_Q)
 	check(r.mode==r.INTRO and not r.ready_ok,"Return to start")
 	r.handle(KEY_1 if desert else KEY_2)
-	check(r.level!=int(desert) and r.track.offroad==desert,"Preview should leave the current world alone")
+	check(r.level!=index and r.track.offroad==desert,"Preview should leave the current world alone")
 	if r.test_live:
 		await start_race(r)
 		check(r.track.offroad!=desert,"Switch level after race")

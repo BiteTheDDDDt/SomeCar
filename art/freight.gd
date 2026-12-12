@@ -242,7 +242,15 @@ func build(track,assembly:Solid) -> void:
 		var s:=98.+i*spacing
 		_add(track,assembly,s,-5.37,i%4)
 		_add(track,assembly,s+3.4,5.37,(i+2)%4)
-		if i%3==1: _add(track,assembly,s+8.6,0.,CENTRE[i/3])
+		if i%3==1:
+			var middle:=s+8.6
+			if track.offroad and not track.stunt:
+				# Clear the runout. A centre obstacle belongs in the hollow
+				# where a clean jump can clear it, not under landing tyres.
+				for ramp:Vector4 in track.field.jumps:
+					if middle>ramp.x+10. and middle<ramp.x+ramp.w:
+						middle=ramp.x+6.8
+			_add(track,assembly,middle,0.,CENTRE[i/3])
 
 	var shader:=Shader.new()
 	shader.code=SKIN
