@@ -115,6 +115,12 @@ try {
         Copy-Item -LiteralPath $source -Destination $target -Force
     }
 
+    Invoke-BuildStage 'live' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+        '--','--race-test','--desert','--live')
+    if (!(Select-String -LiteralPath (Join-Path $work 'live.log') -SimpleMatch 'Verified SomeCar race' -Quiet)) {
+        throw "Asynchronous off-road controls failed. See $verify\live.log"
+    }
+
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $work $name
     [IO.Compression.ZipFile]::CreateFromDirectory($package,$zip)

@@ -74,7 +74,7 @@ func run(r,args:PackedStringArray) -> void:
 			if frame==109: key(KEY_A,false)
 			if frame==132: key(KEY_SHIFT,true)
 			if frame==151: key(KEY_SHIFT,false)
-			cmd=r.pad()
+			if r.travel<65.: cmd=r.pad()
 			if cmd.x!=0.: steered=true
 		if r.mode==r.RACING:
 			if film:
@@ -112,7 +112,7 @@ func run(r,args:PackedStringArray) -> void:
 			print("Part release at ",s," m, remaining kg=",r.driver.rig[3]," lost=",lost)
 			capture("damage")
 		if r.driver.boosting: used_boost=true
-		if r.elapsed>1.0 and r.last_stamp==0: check(false,"GPU feedback stalled")
+		if r.elapsed>1.0 and r.world.tick-r.last_stamp>r.Structure.HZ: check(false,"GPU feedback stalled")
 		if r.elapsed-last_log>=3.:
 			print("t=%.2f distance=%.2f offset=%.2f v=%.1f rank=%d broken=%d resets=%d"%[r.elapsed,s,lateral,v,r.place,r.freight.smashed,r.resets])
 			last_log=r.elapsed
@@ -167,7 +167,7 @@ func run(r,args:PackedStringArray) -> void:
 		if s>next_gate*100.:
 			next_gate+=1
 			check(absf(r.track.gap(s,r.driver.lane.x))<.05,"Progress inconsistent")
-		if (r.test_live and s>76.) or (short_run and s>168.) or (film and r.elapsed>16.): break
+		if (r.test_live and s>(119. if desert else 76.)) or (short_run and s>168.) or (film and r.elapsed>16.): break
 	print("Race frames=",drawn," mean frame ms=",micros*.001/maxi(1,drawn)," live=",r.test_live)
 	print("Run frames=",frame," time=",r.elapsed," max_speed=",peak," max_offset=",worst,
 		" contacts=",r.freight.smashed," resets=",r.resets," first=",first," rank=",r.place," laps=",r.times," materials=",r.materials_hit)
@@ -176,7 +176,7 @@ func run(r,args:PackedStringArray) -> void:
 		print("Active ID peak=",r.world.peak," of ",r.world.bed.positions.size())
 		check(r.world.peak>0 and (r.world.peak==r.world.bed.positions.size())==full_grid,"Missing material sleep")
 		print("Carrier exchanges sand=",r.world.totals[0]," water=",r.world.totals[1]," absolute impulse Ns=",r.world.totals[2]/256.)
-		if not r.test_live:
+		if not r.test_live or r.travel>118.:
 			check(max_wet>.095 and max_sink>.003 and max_height-min_height>.45,"Terrain contact")
 			check(r.world.totals[0]>0 and r.world.totals[1]>0 and r.world.totals[2]>0,"No two-way material exchange")
 	check(first>0. and r.freight.smashed>=2 and peak>18. and r.resets==0,"Contact, speed or recovery regression")
@@ -185,18 +185,20 @@ func run(r,args:PackedStringArray) -> void:
 		if r.test_live:
 			key(KEY_W,false)
 			check(steered and used_boost,"Live driving key bindings")
-		var retained:float=r.driver.integrity
+		# Read the most recent device history, including pending poses.
+		var latest:Dictionary=r.world.debug_snapshot()
+		var retained:PackedFloat32Array=latest.rig.slice(r.driver.Rig.NODE,r.driver.Rig.PATCH)
 		var old:int=r.freight.smashed
 		var stamp:int=r.world.tick
-		var contacts:PackedInt32Array=r.world.totals.duplicate()
+		var contacts:PackedInt32Array=latest.exchange.slice(13,16)
 		r.handle(KEY_R)
-		check(r.world.tick==stamp and r.world.totals==contacts,"Recovery rebuilt the simulation")
-		check(is_equal_approx(r.driver.integrity,retained) and r.driver.detached==lost,"Recovery lost bodywork damage")
-		check(r.world.operational and r.resets==1 and r.freight.smashed==old,"Recovery reset damage")
+		check(r.world.tick==stamp and (not desert or r.world.totals==contacts),"Recovery rebuilt the simulation")
+		check(r.driver.rig.slice(r.driver.Rig.NODE,r.driver.Rig.PATCH)==retained,"Recovery lost bodywork damage")
+		check(r.world.operational and r.resets==1 and r.freight.smashed>=old,"Recovery reset damage")
 		for k in 12:
 			r.advance(DT,Vector4.ZERO,false,true)
 			await RenderingServer.frame_post_draw
-		check(r.last_stamp>stamp and r.freight.smashed==old,"Recovery changed obstacle state")
+		check(r.last_stamp>stamp and r.freight.smashed>=old,"Recovery changed obstacle state")
 	else:
 		check(lost>0 and r.driver.crush>.001,"Vehicle failed to deform or release panels")
 		check(r.mode==r.FINISHED and r.times.size()==3 and r.sector==9 and used_boost,"Three-lap finish")

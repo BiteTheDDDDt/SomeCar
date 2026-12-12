@@ -144,9 +144,18 @@ func pilot() -> Vector4:
 		var curvature:=absf(track.turn(lane.x+dist+3.,5.))
 		var v:=sqrt((8.8 if track.offroad else 13.4)/maxf(.005,curvature))
 		limit=minf(limit,sqrt(v*v+maxf(0.,dist-6.)*(16. if track.offroad else 23.)))
+	# A flying lap can reach a sand crest much faster than a standing
+	# start. Leave room to steer on landing and brake before a slide
+	# reaches the verge. Keep boost available on a clear straight.
+	var straight:=limit>32.
+	if track.offroad:
+		var across:=velocity.dot(track.right(lane.x))
+		var drift:=smoothstep(1.1,3.,absf(lane.y+.35*across))
+		limit=minf(limit,lerpf(24.,16.,drift))
+		target-=.11*angular.y*drift
 	if absf(lane.y)>3.: limit=minf(limit,16.)
 	var gas:=clampf((limit-speed)*.85,0.,1.)
-	return Vector4(clampf(target/max_steer(),-1.,1.),gas,clampf((speed-limit)*.53,0.,1.),float(limit>32. and speed>12. and nitro>.12))
+	return Vector4(clampf(target/max_steer(),-1.,1.),gas,clampf((speed-limit)*.53,0.,1.),float(straight and limit>20. and speed>12. and nitro>.12))
 
 func max_steer() -> float:
 	return clampf(1.65*atan(2.64*20./maxf(speed*speed,1.)),.061,.56)

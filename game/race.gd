@@ -238,6 +238,10 @@ func reset_session(start:bool) -> void:
 func recover() -> void:
 	# Retain body IDs, broken joints and permanent set when recovering a car.
 	if mode!=RACING: return
+	# Consume pending damage and progress before repositioning. A real
+	# input event can arrive several render frames ahead of the last pose.
+	if last_stamp<world.tick: receive(world.debug_snapshot())
+	if mode!=RACING: return
 	var parked:=clampf(driver.lane.y,-2.6,2.6)
 	if absf(parked)<1.9: parked=-2.35
 	driver.setup(driver.lane.x,parked)
