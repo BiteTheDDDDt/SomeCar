@@ -24,6 +24,7 @@ var torque:=Vector3.ZERO
 var lane:=Vector3.ZERO
 var steer:=0.
 var spin:=0.
+var rear_spin:=0.
 var speed:=0.
 var longitudinal:=0.
 var throttle:=0.
@@ -40,6 +41,22 @@ var corner_speed:=0.
 var brake_zone:=false
 var assists:=true
 var boundary_hits:=0
+var slip_angle:=0.
+var drifting:=false
+var drift_distance:=0.
+var drift_reward:=0.
+var reward_time:=0.
+var grounded:=false
+var _turn:=0.
+var _pedal:=0.
+var _reverse_hold:=0.
+var _entry:=0.
+var _direction:=0.
+var _rear_pressure:=0.
+var _catching:=false
+var _released:=false
+var _float_time:=0.
+var _drift_rails:=0
 
 func _init(t) -> void:
 	track=t
@@ -68,12 +85,16 @@ func setup(s:=0.,offset:=0.) -> Rig:
 		var rule:=Vector4(WORK[i],REACH[i],1.7,.63)
 		if not spec.part(p,Shell.EXTENTS[i],Shell.MASSES[i],TRAVEL[i],direction,.056,spin_axis,rule): return null
 	for x:float in [1.32,-1.32]:
+		# The service brake can use its whole range without locking.
+		# Only the handbrake pulls the two rear wheels past this point.
+		var rear:=x<0.
+		var lock_start:=.65 if rear else 1.
 		for z:float in [-.82,.82]:
 			if track.offroad:
 				if not spec.roller(Vector3(x,.29,z),.405,.14,Vector4(185.,26.,1610.,.17),
-					Vector4(.174,.215,29.,56.),Vector4(2.15,19.,.25,.57)): return null
+					Vector4(.174,.215,29.,56.),Vector4(2.15,19./(.64 if rear else 1.),.25,.57),false,lock_start): return null
 			elif not spec.roller(Vector3(x,.355,z),.355,.13,Vector4(235.,25.,1800.,.119),
-				Vector4(.11,.13,36.,66.),Vector4(2.25,20.,.25,.54)): return null
+				Vector4(.11,.13,36.,66.),Vector4(2.25,20./(.64 if rear else 1.),.25,.54),false,lock_start): return null
 	read(spec.state)
 	steer=0.
 	turn_sign=0
@@ -84,6 +105,20 @@ func setup(s:=0.,offset:=0.) -> Rig:
 	gear=1
 	rpm=1000.
 	rail_timer=0.
+	_turn=0.
+	_pedal=0.
+	_reverse_hold=0.
+	_entry=0.
+	_direction=0.
+	_rear_pressure=0.
+	rear_spin=0.
+	_catching=false
+	_released=false
+	_float_time=0.
+	drifting=false
+	drift_distance=0.
+	drift_reward=0.
+	reward_time=0.
 	return spec
 
 func read(data:PackedFloat32Array) -> void:
@@ -106,6 +141,10 @@ func read(data:PackedFloat32Array) -> void:
 	angular=Vector3(data[12],data[13],data[14])
 	longitudinal=velocity.dot(pose.basis.x)
 	speed=Vector2(velocity.x,velocity.z).length()
+	slip_angle=atan2(velocity.dot(pose.basis.z),maxf(1.,longitudinal)) if longitudinal>1. else 0.
+	grounded=data[Rig.PATCH]+data[Rig.PATCH+4]>150. and data[Rig.PATCH+8]+data[Rig.PATCH+12]>150.
+	var travelled:=data[Rig.DISTANCE]-spin
+	rear_spin+=travelled*(1.-smoothstep(.65,1.,_rear_pressure))
 	spin=data[Rig.DISTANCE]
 	crush=0.
 	for i in 21: crush=maxf(crush,data[Rig.NODE+i*4+2])
@@ -160,47 +199,95 @@ func pilot() -> Vector4:
 func max_steer() -> float:
 	return clampf(1.65*atan(2.64*20./maxf(speed*speed,1.)),.061,.56)
 
+# Hold the rear brake through the first weight transfer, then ease it.
+# The steering rack counters measured body slip. All yaw comes from
+# ground contact, including the transition back to rolling traction.
+func _slide(dt:float,axis:float,pull:bool) -> void:
+	reward_time=maxf(0.,reward_time-dt)
+	_float_time=0. if grounded else _float_time+dt
+	if not pull: _released=false
+	if pull and not _released and _direction==0. and not _catching and grounded and longitudinal>8. and absf(axis)>.2:
+		_direction=signf(axis)
+		_entry=0.
+		_drift_rails=boundary_hits
+	if _direction!=0.:
+		_entry+=dt
+		if not pull or axis*_direction<-.2 or longitudinal<5. or _float_time>.28 or absf(slip_angle)>.73 or _drift_rails!=boundary_hits:
+			_direction=0.
+			_catching=true
+			_released=true
+	var pressure:=0.
+	if _direction!=0.:
+		pressure=lerpf(1.,.855,smoothstep(.20,.36,_entry))
+		pressure-=.055*smoothstep(.28,.46,slip_angle*_direction)
+		if not drifting and grounded and _entry>.05 and slip_angle*_direction>.112:
+			drifting=true
+			drift_distance=0.
+			reward_time=0.
+	elif pull and not _released and not _catching:
+		pressure=1.
+	_rear_pressure=move_toward(_rear_pressure,pressure,dt*(14. if pressure>_rear_pressure else 7.))
+	if drifting and grounded and absf(slip_angle)>.085 and longitudinal>4.:
+		drift_distance+=speed*dt
+	if _catching and (absf(slip_angle)<.063 or longitudinal<4. or _float_time>.28):
+		_catching=false
+		if drifting and grounded and longitudinal>4. and drift_distance>=3. and boundary_hits==_drift_rails:
+			drift_reward=minf(1.-nitro,minf(.38,.011*drift_distance))
+			nitro+=drift_reward
+			reward_time=1.35
+		drifting=false
+
+func _rack(dt:float,axis:float) -> float:
+	# An initial tap makes a small correction. Release and reversal are
+	# faster than winding on lock. Never steer towards a hidden racing line.
+	var rate:=8.5 if absf(axis)<.05 or axis*_turn<0. else 4.7
+	_turn=move_toward(_turn,axis,rate*dt)
+	var limit:=clampf(atan2(2.64*(16. if track.offroad else 18.5),maxf(1.,speed*speed)),.042,.54)
+	var target:=limit*_turn
+	if _direction!=0. or _catching:
+		var lead:=clampf(.145*pow(20./maxf(12.,speed),1.4),.07,.29)
+		var intent:=_direction*lead*(.67+.33*absf(_turn))
+		target=clampf(intent-1.03*slip_angle-.09*angular.y,-.54,.54)
+	elif assists and longitudinal>5. and absf(slip_angle)>.07:
+		target-=clampf(slip_angle*.42,-.18,.18)*smoothstep(.07,.22,absf(slip_angle))
+	return target
+
 func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	strikes.clear()
 	read_ahead()
 	rail_timer=maxf(0.,rail_timer-dt)
 	var f:=pose.basis.x.slide(Vector3.UP).normalized()
 	var side:=f.cross(Vector3.UP)
-	var front:=max_steer()
-	var target:=input.x*front
-	if assists and not autonomous and speed>4. and longitudinal>0. and not handbrake:
-		var road:Vector3=track.tangent(lane.x+minf(8.,speed*.3))
-		var angle:=f.signed_angle_to(road,Vector3.UP)
-		if absf(angle)<1.2:
-			target+=clampf((angle-.13*angular.y+.02*lane.y)*.35,-.6*front,.6*front)*(1.-absf(input.x)*.75)
-	steer=lerpf(steer,target,1.-exp(-dt*(22. if autonomous else 10.5)))
+	_slide(dt,input.x,handbrake)
+	var target:=input.x*max_steer() if autonomous else _rack(dt,input.x)
+	steer=lerpf(steer,target,1.-exp(-dt*(22. if autonomous else 26.)))
 	var gas:=input.y
 	var stop:=input.z
-	if assists and not autonomous and brake_zone and gas>0. and input.w<=0.:
-		gas=0.
-		stop=maxf(stop,.6)
-	var reverse:=not autonomous and gas<.05 and stop>0. and longitudinal<.8
+	if not autonomous:
+		_pedal=move_toward(_pedal,gas if stop<.05 else 0.,dt*(8. if gas>_pedal and stop<.05 else 15.))
+		gas=_pedal
+	_reverse_hold=_reverse_hold+dt if not autonomous and input.y<.05 and stop>0. and longitudinal<.55 and not handbrake else 0.
+	var reverse:=_reverse_hold>.16
 	if reverse:
 		gas=-stop
 		stop=0.
 	if longitudinal< -1. and input.y>.1: stop=1.
-	if handbrake: stop=maxf(stop,.43)
+	if handbrake and _direction==0. and not _released: gas=0.
 	boosting=input.w>.1 and nitro>.005 and gas>.15 and not handbrake
 	nitro=clampf(nitro+dt*(-.37 if boosting else .024),0.,1.)
 	throttle=absf(gas)
-	braking=stop>.05 or reverse
+	braking=stop>.05 or reverse or _rear_pressure>.1
 	var acc:=gas*(13.5-6.2*smoothstep(6.,36.,speed))
 	if track.offroad: acc*=1.23
 	if boosting: acc+=10.
 	if reverse: acc*=.61*(1.-smoothstep(5.,10.,speed))
-	var rear:float=-steer*.23 if handbrake else 0.
 	var bend:=rig[Rig.DAMAGE]-rig[Rig.DAMAGE+4]
 	acc*=1.-.085*rig[Rig.DAMAGE+8]-.05*clampf(crush/.46,0.,1.)
 	var u:=Vector3(steer+.003*bend,acc,stop)
-	var v:=Vector3(rear,acc,.93 if handbrake else stop)
+	var v:=Vector3(0.,acc*(1.-smoothstep(0.,.65,_rear_pressure)),maxf(_rear_pressure,.64*stop))
 	controls=PackedVector3Array([u,u,v,v])
 	var slip:float=absf(side.dot(velocity))
-	skid=clampf((slip-.25)*.7+float(handbrake)*.8+absf(angular.y)*speed*.023-.12,0.,1.)*smoothstep(2.,10.,speed)
+	skid=clampf((slip-.45)*.48+_rear_pressure*.62+absf(angular.y)*speed*.012,0.,1.)*smoothstep(2.,10.,speed) if grounded else 0.
 	gear=-1 if longitudinal<-.8 else clampi(1+int(speed/8.4),1,6)
 	rpm=lerpf(rpm,clampf(960.+(speed*760./(1.+.62*(absi(gear)-1)))+750.*throttle,950.,8250.),1.-exp(-dt*7.))
 	# Drag through the centre and roll stabilization from the anti-roll bar.
@@ -209,7 +296,6 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	force=-velocity*mass*(.012+drag*speed)
 	var tilt:=pose.basis.y.cross(Vector3.UP)
 	torque=mass*(tilt*(18. if track.offroad else 21.)-angular.slide(Vector3.UP)*(2.3 if track.offroad else 1.55))
-	if handbrake: torque.y+=steer*KG*9.
 	# The ribbon is a continuous guard rail. The two overhangs press
 	# against it independently, leaving space to rotate out of a corner.
 	if lane.z<5.0: return

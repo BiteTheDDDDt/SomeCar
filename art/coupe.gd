@@ -123,9 +123,11 @@ func set_offroad(enabled:bool) -> void:
 	_offroad=enabled
 	if _material: _material.set_shader_parameter("offroad",enabled)
 
-func animate(distance:float,steer:float,braking:bool,boost:bool,crush:float) -> void:
+func animate(distance:float,steer:float,braking:bool,boost:bool,crush:float,rear_distance:=INF) -> void:
 	if not _material: return
-	_material.set_shader_parameter("roll",fposmod(distance/(.405 if _offroad else RADIUS),TAU))
+	var radius:=.405 if _offroad else RADIUS
+	if not is_finite(rear_distance): rear_distance=distance
+	_material.set_shader_parameter("roll",Vector2(fposmod(distance/radius,TAU),fposmod(rear_distance/radius,TAU)))
 	_material.set_shader_parameter("steering",steer)
 	_material.set_shader_parameter("braking",braking)
 	_material.set_shader_parameter("boost",boost)

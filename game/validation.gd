@@ -28,6 +28,65 @@ func key(code:Key,down:bool) -> void:
 	Input.parse_input_event(event)
 	Input.flush_buffered_events()
 
+func handling(r,args:PackedStringArray) -> void:
+	var reverse_turn:="--left" in args
+	var turn:=KEY_A if reverse_turn else KEY_D
+	var opposite:=KEY_D if reverse_turn else KEY_A
+	var direction:=1. if reverse_turn else -1.
+	var dt:=1./60.
+	var start:=-1.
+	var peak_slip:=0.
+	var settled:=-1.
+	var entered:=false
+	var released:=false
+	var counter:="--counter" in args
+	var entry_speed:=23. if "--fast" in args else 16.
+	var corner:="--bend" in args
+	var duration:=1.1 if corner else .58
+	key(KEY_W,true)
+	for frame in 600:
+		if corner and r.travel<104. and start<0.:
+			r.advance(dt,r.driver.pilot(),false,true)
+			await RenderingServer.frame_post_draw
+			continue
+		if (corner or r.driver.speed>entry_speed) and start<0.:
+			start=r.elapsed
+			key(turn,true)
+			key(KEY_SPACE,true)
+		var age:float=r.elapsed-start
+		if start>=0. and age>=duration and not released:
+			released=true
+			key(turn,false)
+			if counter: key(opposite,true)
+			else: key(KEY_SPACE,false)
+		if released and age>duration+.1:
+			key(opposite,false)
+			key(KEY_SPACE,false)
+		r.advance(dt,r.pad(),Input.is_physical_key_pressed(KEY_SPACE),false)
+		await RenderingServer.frame_post_draw
+		if r.mode!=r.RACING or start<0.: continue
+		var car=r.driver
+		var beta:float=car.slip_angle*direction
+		if beta>peak_slip and settled<0.: peak_slip=beta
+		if car.drifting: entered=true
+		if car.drifting and beta>.15 and (not corner or age>.86): capture("drift")
+		if released and entered and not car.drifting and absf(beta)<.068 and settled<0.:
+			settled=age-duration
+			capture("caught")
+		if "--trace" in args and frame%3==0:
+			print("Probe t=%.2f v=%.1f s=%.1f lane=%.2f steer=%.1f beta=%.1f yaw=%.2f lock=%.2f drift=%.2f"%[age,car.speed,r.travel,car.lane.y,rad_to_deg(car.steer),rad_to_deg(car.slip_angle),car.angular.y,car.controls[2].z,car.drift_distance])
+		if settled>=0. or age>duration+.65: break
+	for code in [KEY_W,KEY_A,KEY_D,KEY_SPACE]: key(code,false)
+	var car=r.driver
+	print("Drift peak=%.1f deg distance=%.2f m catch=%.3f s speed=%.1f reward=%.2f rails=%d"%[rad_to_deg(peak_slip),car.drift_distance,settled,car.speed,car.drift_reward,car.boundary_hits])
+	check(start>0. and entered and released and peak_slip>.15 and peak_slip<.82,"Drift entry or control")
+	if corner: check(car.drift_distance>14. and absf(car.lane.y)<4.,"Sustain slide through first bend")
+	check(settled>=0. and car.drift_distance>=3. and car.reward_time>0. and (car.drift_reward>0. or car.nitro==1.) and r.resets==0 and car.boundary_hits==0,"Drift recovery")
+	r.handle(KEY_BACKSPACE)
+	check(not car.drifting and car.drift_distance==0. and car.reward_time==0.,"Drift reset")
+	if not failed: print("Verified SomeCar handling")
+	get_tree().quit(int(failed))
+
 func run(r,args:PackedStringArray) -> void:
 	for arg in args:
 		if arg.begins_with("--captures="): out=arg.trim_prefix("--captures=")
@@ -36,7 +95,13 @@ func run(r,args:PackedStringArray) -> void:
 	var desert:="--desert" in args
 	var full_grid:="--all-regions" in args
 	r.world.benchmark_all=full_grid
+	for pace in [2,0,1]:
+		r.handle(KEY_TAB)
+		check(r.difficulty==pace and r.rivals.difficulty==pace,"Rival difficulty")
+		check(r.hud.option_at(Vector2(222.+106.*pace,497.))==pace+3,"Difficulty buttons")
+	if "--expert" in args: r.handle(KEY_TAB)
 	if desert: r.handle(KEY_2)
+	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
 	check(r.level==int(desert) and r.track.offroad==desert,"Select circuit")
 	var tree:=get_tree()
 	for i in 4: await RenderingServer.frame_post_draw
@@ -47,6 +112,9 @@ func run(r,args:PackedStringArray) -> void:
 	r.advance(.04,Vector4.ZERO,false,false)
 	check(r.mode==r.PAUSE and r.countdown==3. and r.world.tick==0,"Pause during countdown")
 	r.handle(KEY_ESCAPE)
+	if "--handling" in args:
+		await handling(r,args)
+		return
 	var lap_progress:=0.
 	var last_log:=0.
 	var first:=-1.
@@ -83,7 +151,7 @@ func run(r,args:PackedStringArray) -> void:
 				if r.close_up!=side: r.handle(KEY_B)
 				if r.inspection!=front: r.handle(KEY_V)
 			sample_at=Time.get_ticks_usec()
-		r.advance(DT,cmd,false,true)
+		r.advance(DT,cmd,false,not r.test_live or r.travel>=65.)
 		await RenderingServer.frame_post_draw
 		if sample_at>0:
 			micros+=Time.get_ticks_usec()-sample_at
@@ -115,6 +183,7 @@ func run(r,args:PackedStringArray) -> void:
 		if r.elapsed>1.0 and r.world.tick-r.last_stamp>r.Structure.HZ: check(false,"GPU feedback stalled")
 		if r.elapsed-last_log>=3.:
 			print("t=%.2f distance=%.2f offset=%.2f v=%.1f rank=%d broken=%d resets=%d"%[r.elapsed,s,lateral,v,r.place,r.freight.smashed,r.resets])
+			print("Grid at ",s," rivals=",r.rivals.progress)
 			last_log=r.elapsed
 			if s-lap_progress<4. and r.elapsed>6.: check(false,"Pilot stopped advancing")
 			lap_progress=s
@@ -169,6 +238,7 @@ func run(r,args:PackedStringArray) -> void:
 			check(absf(r.track.gap(s,r.driver.lane.x))<.05,"Progress inconsistent")
 		if (r.test_live and s>(119. if desert else 76.)) or (short_run and s>168.) or (film and r.elapsed>16.): break
 	print("Race frames=",drawn," mean frame ms=",micros*.001/maxi(1,drawn)," live=",r.test_live)
+	print("Rivals at ",r.travel," m: ",r.rivals.progress," finishes=",r.rivals.finish_times)
 	print("Run frames=",frame," time=",r.elapsed," max_speed=",peak," max_offset=",worst,
 		" contacts=",r.freight.smashed," resets=",r.resets," first=",first," rank=",r.place," laps=",r.times," materials=",r.materials_hit)
 	print("Depth=",max_wet," sink=",max_sink," deltaY=",max_height-min_height," crush=",r.driver.crush," wear=",r.driver.rig.slice(320,352))

@@ -157,6 +157,7 @@ void fragment() {
 
 var smashed:=0
 var count:=0
+var centres:=PackedFloat32Array() # Road stations where the two passing lanes are divided.
 var _items:Array[Vector3i]=[] # first cell, exclusive end, material
 var _stamps:=PackedByteArray()
 var _marks:=PackedColorArray()
@@ -166,6 +167,7 @@ var _chips:MultiMesh
 var _materials:Array[Spec]=[]
 
 func _add(track,assembly:Solid,s:float,offset:float,kind:int,fine:=false) -> void:
+	if offset==0.: centres.append(s)
 	var base:Vector3=track.point(s,offset)
 	var heading:Vector3=track.tangent(s)
 	var swapped:=absf(heading.z)>absf(heading.x)

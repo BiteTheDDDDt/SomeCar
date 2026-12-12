@@ -1,6 +1,6 @@
 extends Node3D
-## Cosmetic tyre impressions and low haze. Only the solver exchanging
-## particles with the car may start a new dust or mist emission.
+## Cosmetic tyre impressions and low haze. Dust and mist follow
+## material exchanges. Asphalt smoke follows rear tyre slip and load.
 const Rig = preload("res://addons/somevoxel/gpu/resident/compound.gd")
 const PRINT_LENGTH := .34
 
@@ -8,6 +8,7 @@ const PLUME := """
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, skip_vertex_transform;
 uniform float clock_s;
+uniform bool asphalt;
 uniform sampler2D scene_depth : hint_depth_texture, repeat_disable, filter_nearest;
 varying flat vec4 plume;
 varying flat vec2 seed;
@@ -52,7 +53,7 @@ void fragment() {
     float sun=clamp(.26+.46*n+.44*(.5-p.y)-.15*plume.y,0.,1.);
     vec3 sand=mix(vec3(.44,.196,.062),vec3(1.,.745,.398),sun);
     vec3 mist=mix(vec3(.30,.635,.72),vec3(.98,1.,1.),sun);
-    ALBEDO=mix(sand,mist,plume.z);
+    ALBEDO=asphalt?mix(vec3(.34,.36,.4),vec3(.92,.96,1.),sun):mix(sand,mist,plume.z);
     ALPHA=plume.w*density*contact;
 }
 """
@@ -142,9 +143,12 @@ var _clock := 0.
 func build(track) -> void:
 	_field = track.field
 	if _layers.is_empty():
-		_marks = Layer.new(self,"Tread",RUT,3072,0)
-		_dust = Layer.new(self,"Dust and mist",PLUME,192,1)
-		_layers.assign([_marks,_dust])
+		if _field:
+			_marks = Layer.new(self,"Tread",RUT,3072,0)
+			_layers.append(_marks)
+		_dust = Layer.new(self,"Dust and mist" if _field else "Tyre smoke",PLUME,192,1)
+		_dust.material.set_shader_parameter("asphalt",_field==null)
+		_layers.append(_dust)
 	reset()
 
 func reset() -> void:
@@ -197,6 +201,24 @@ func _haze(tyre: Patch, p: Vector3, dt: float, distance: float, outward: Vector3
 		var v := outward*_random.randf_range(.43,1.04)+Vector3.UP*(.14+.35*power)
 		_dust.write(Transform3D(Basis.IDENTITY,at),Color(v.x,v.y,v.z,birth),Color(power,float(tyre.wet),_random.randf(),1.))
 	tyre.plumes -= floorf(tyre.plumes)
+
+func asphalt(dt: float, driver) -> void:
+	_clock += dt
+	var pose: Transform3D = driver.pose
+	for i in [2,3]:
+		var slot: int = Rig.PATCH+4*i
+		var tyre := _tyres[i]
+		var side := -1. if i==2 else 1.
+		var p := pose*Vector3(-1.32,0.,.82*side)
+		p.y = .02
+		var slip: float = driver.rig[slot+1]
+		var load: float = driver.rig[slot]
+		var power := smoothstep(1.45,5.5,slip)*smoothstep(60.,1650.,load)*smoothstep(5.,12.,driver.speed)
+		var span := p.distance_to(tyre.contact)
+		if power>.03 and span<3.:
+			_haze(tyre,p,dt,span*2.2,pose.basis.z*side,power)
+		tyre.contact = p
+	_dust.show_at(_clock)
 
 func update(dt: float, driver, rig: PackedFloat32Array, exchange: PackedInt32Array) -> void:
 	if dt<=0. or _layers.is_empty(): return

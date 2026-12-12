@@ -121,6 +121,23 @@ try {
         throw "Asynchronous off-road controls failed. See $verify\live.log"
     }
 
+    foreach ($test in 'coast-drift','oasis-drift') {
+        $frames = Get-OutputFolder (Join-Path $work $test)
+        $options = @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+            '--','--race-test','--live','--handling',"--captures=$frames")
+        if ($test -eq 'oasis-drift') { $options += @('--desert','--left','--counter') }
+        else { $options += '--bend' }
+        Invoke-BuildStage $test $exe $options
+        if (!(Select-String -LiteralPath (Join-Path $work "$test.log") -SimpleMatch 'Verified SomeCar handling' -Quiet)) {
+            throw "Drift verification failed. See $verify\$test.log"
+        }
+        foreach ($shot in 'drift','caught') {
+            $target = Join-Path $verify "$test-$shot.png"
+            Assert-OutputFile $target
+            Copy-Item -LiteralPath (Join-Path $frames "$shot.png") -Destination $target -Force
+        }
+    }
+
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $work $name
     [IO.Compression.ZipFile]::CreateFromDirectory($package,$zip)

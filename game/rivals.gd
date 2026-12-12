@@ -5,8 +5,14 @@ extends Node3D
 signal bumped(amount: float)
 
 const Coupe = preload("res://art/coupe.gd")
-const TOP := [30.,27.,24.]
-const ACCEL := [9.9,9.1,8.3]
+# Different strengths let the three drivers trade places. Blue is quick
+# on exits, yellow brakes late, violet launches from pole.
+const TOP := [32.5,30.5,29.5]
+const ACCEL := [12.6,11.9,12.2]
+const CORNER := [12.,10.3,10.6]
+const BRAKE := [13.,14.,12.]
+const PACE := [.9,1.,1.06]
+var difficulty := 1
 const GRID := [4.,9.,14.]
 const SIDE := [-1.,1.,-1.]
 const NUMBERS := [16,42,81]
@@ -17,6 +23,9 @@ var _track
 var _cars: Array[Coupe] = []
 var _speed := PackedFloat32Array([0.,0.,0.])
 var _lane := PackedFloat32Array([0.,0.,0.])
+var _side := PackedFloat32Array(SIDE)
+var _centres := PackedFloat32Array()
+var _commit := PackedFloat32Array([0.,0.,0.])
 var _slide := PackedFloat32Array([0.,0.,0.])
 var _distance := PackedFloat32Array([0.,0.,0.])
 var _cooldown := PackedFloat32Array([0.,0.,0.])
@@ -33,11 +42,16 @@ func build(track) -> void:
 		_cars.append(car)
 	reset()
 
+func set_centres(stations: PackedFloat32Array) -> void:
+	_centres = stations
+
 func reset() -> void:
 	for i in 3:
 		progress[i] = GRID[i]
 		finish_times[i] = 0.
 		_speed[i] = 0.
+		_side[i] = SIDE[i]
+		_commit[i] = 0.
 		_lane[i] = 2.45*SIDE[i]
 		_slide[i] = 0.
 		_distance[i] = 0.
@@ -58,23 +72,54 @@ func _present(i: int) -> void:
 	var steer := atan(2.64*_track.turn(s+1.5,4.))+yaw
 	_cars[i].animate(_distance[i],steer,_braking[i],false,_dent[i])
 
-func _follow(limit: float, gap: float, lateral: float, ahead_speed: float) -> float:
-	if gap <= 0. or gap > 51. or absf(lateral) > 2.28: return limit
-	var clear := maxf(0.,gap-5.2)
+func _follow(limit: float, gap: float, lateral: float, ahead_speed: float, reserve:=0.) -> float:
+	if gap <= 0. or gap > 60. or absf(lateral) > 2.40: return limit
+	var clear := maxf(0.,gap-5.65-reserve)
 	var v := maxf(0.,ahead_speed)
-	return minf(limit,minf(v+clear*1.56,sqrt(v*v+26.*clear)))
+	return minf(limit,minf(v+clear*1.45,sqrt(v*v+22.*clear)))
+
+# Keep an opening to turn into, even if a stopped car is next to a wall.
+func _turn_space(stopped: float, scale: float) -> float:
+	var reserve := 6.
+	for station in _centres:
+		var before: float = _track.gap(stopped,station)
+		if before> -10. and before<24.:
+			reserve = maxf(reserve,(before+24.)*scale-5.65)
+	return reserve
+
+# Reserve a clear stretch for crossing the middle. Check the swept gap
+# of both the driver and any rival approaching the destination lane.
+func _can_pass(i: int, gap: float, across: float, delta_v: float) -> bool:
+	if _commit[i]>0. or _lane[i]*_side[i]<2.3: return false
+	if across<1.9 and absf(gap+delta_v)<10.+absf(delta_v): return false
+	for j in 3:
+		if j==i: continue
+		var ahead: float = _track.gap(progress[j],progress[i])
+		if _side[i]*_side[j]>0. and _lane[j]*_side[i]>2.:
+			if ahead>0. and ahead<10. and _speed[j]<6.: return false
+			continue
+		var rel := _speed[j]-_speed[i]
+		if absf(ahead+rel)<9.+absf(rel): return false
+	for station in _centres:
+		var clear: float = _track.gap(station,progress[i])
+		if clear> -5. and clear<20.+2.*_speed[i]: return false
+	return true
 
 func _plan(i: int, dt: float, player, road_s: float) -> void:
 	var s := progress[i]
-	var side: float = SIDE[i]
-	var curve: float = _track.turn(s+7.)
-	var top: float = TOP[i]*(1.-.065*_wear[i])
+	var side := _side[i]
+	# Fixed driver pace for each difficulty. Scaling accelerations with
+	# speed squared keeps the braking distances and corner radii coherent.
+	var pace_factor: float = PACE[clampi(difficulty,0,2)]
+	var effort := pace_factor*pace_factor
+	var top: float = TOP[i]*pace_factor*(1.-.065*_wear[i])
 	var limit := top
 	var traction := 1.
 	# Brake before reaching a tight turn. Rate is lower on the outside
 	# of a bend, because more metres are travelled per centreline metre.
-	for d in range(0,50,7):
-		var k := absf(_track.turn(s+d,6.))
+	for d in range(0,54,5):
+		var bend: float = _track.turn(s+d,6.)
+		var radius_factor := clampf(1.+_lane[i]*bend,.70,1.30)
 		var grip := 1.
 		var local_limit := top
 		if _track.offroad:
@@ -82,30 +127,51 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 			var p: Vector3 = _track.flat_point(s+d,_lane[i])
 			var ground: Vector4 = _track.field.sample(p.x,p.z)
 			var wet := smoothstep(.015,.23,ground.z)
-			grip = clampf(ground.w*(1.-.23*wet-.12*ground.y),.5,1.)
-			local_limit *= .91-.29*ground.y-.54*wet
-			if d==0: traction = grip*.84
-		var corner := maxf((13.-.5*i)*sqrt(grip),sqrt((11.9-1.45*i)*grip/maxf(.001,k)))
+			grip = clampf(ground.w*(1.-.16*wet-.09*ground.y),.55,1.)
+			local_limit *= .82-.20*ground.y-.34*wet
+			if d==0: traction = grip
+		var corner := sqrt(CORNER[i]*effort*grip*radius_factor/maxf(.001,absf(bend)))
 		var safe := minf(local_limit,corner)
-		limit = minf(limit,sqrt(safe*safe+maxf(0.,d-4.)*26.*minf(traction,grip)))
-	var target := clampf(2.81+.18*sin(.065*s+2.12*i)-side*curve*10.,2.31,3.43)
+		limit = minf(limit,sqrt(safe*safe+maxf(0.,d-3.)*2.*BRAKE[i]*effort*minf(traction,grip)))
 	var gap: float = _track.gap(road_s,s)
 	var across: float = player.lane.y*side
-	if absf(gap) < 24. and across > -.8 and finish_times[i] <= 0.:
-		var room := (1.-smoothstep(5.,24.,absf(gap)))*smoothstep(-.8,.85,across)
-		target = lerpf(target,3.45 if across<2.88 else 2.30,room)
 	var scale := clampf(1.+_lane[i]*_track.turn(s),.70,1.30)
-	var forward: Vector3 = _track.tangent(s)
-	limit = _follow(limit,gap*scale,player.lane.y-_lane[i],player.velocity.dot(forward))
+	var forward: Vector3 = _track.tangent(road_s)
+	var pace: float = player.velocity.dot(forward)
+	# Leave turning space behind a stopped driver while waiting for a
+	# clear passing lane. Release that space once the manoeuvre starts.
+	var waiting := 1.-smoothstep(1.,10.,player.velocity.length())
+	var in_lane := across>1.9 and across<5.2
+	var warning := 24.+84.*waiting
+	var reserve := waiting*_turn_space(road_s,scale) if in_lane and waiting>0. and gap>0. and gap<warning else 0.
+	var follow := _follow(limit,gap*scale,player.lane.y-_lane[i],pace,reserve)
+	var blocked := in_lane and gap>0. and gap<warning and limit>pace+1.
 	for j in 3:
 		if j == i: continue
 		var ahead: float = _track.gap(progress[j],s)
-		limit = _follow(limit,ahead*scale,_lane[i]-_lane[j],_speed[j])
-	_braking[i] = _speed[i] > limit+.65
+		follow = _follow(follow,ahead*scale,_lane[i]-_lane[j],_speed[j])
+		if ahead>0. and ahead<20. and _lane[j]*side>1.9 and limit>_speed[j]+.65:
+			blocked = true
+	_commit[i] = maxf(0.,_commit[i]-dt)
+	var closing_lane := gap>0. and gap<warning and across< -1.9 and across> -5.2 and limit>pace
+	if blocked and not closing_lane and _can_pass(i,gap,across,pace-_speed[i]):
+		side = -side
+		_side[i] = side
+		_commit[i] = 3.
+		across = -across
+	_braking[i] = _speed[i] > follow+.65
 	var drive: float = ACCEL[i]*(1.-.10*_wear[i])
-	_speed[i] = move_toward(_speed[i],limit,(15. if _speed[i]>limit else drive)*traction*dt)
-	var aim := clampf(3.6*(side*target-_lane[i]),-2.3,2.3)*smoothstep(1.,7.,_speed[i])
-	_slide[i] = move_toward(_slide[i],aim,9.*traction*dt)
+	_speed[i] = move_toward(_speed[i],follow,(16. if _speed[i]>follow else drive)*effort*traction*dt)
+	# Move towards the inside at the apex and let the line open on exit.
+	var curve: float = _track.turn(s+5.)
+	var entry: float = _track.turn(s+22.)
+	var target := clampf(2.8-side*(curve*19.-entry*8.),2.31,3.27)
+	if absf(gap)<24. and across> -1. and across<5.2:
+		var avoid := (1.-smoothstep(6.,24.,absf(gap)))*smoothstep(-1.,.6,across)
+		target = lerpf(target,3.33 if across<2.88 else 2.31,avoid)
+	var rate := minf(4.25,.58*_speed[i])
+	var aim := clampf(3.6*(side*target-_lane[i]),-rate,rate)
+	_slide[i] = move_toward(_slide[i],aim,12.*traction*dt)
 
 # Use the centre of the overlapping edge on the struck side. The normal
 # points towards the driver, so its opposite selects the loaded panel.
@@ -157,23 +223,21 @@ func advance(dt: float, elapsed: float, player, travel: float) -> void:
 		_plan(i,dt,player,travel)
 	for i in 3:
 		var old := progress[i]
-		var side: float = SIDE[i]
 		if absf(_track.gap(old,player.lane.x)) < 8.: _contact(i,dt,player)
 		# Allow for front/rear overhang when turning past roadside cargo.
 		var edge := 3.45-minf(.29,absf(_track.turn(old,4.))*6.)
-		var reach: float = (_lane[i]+dt*_slide[i])*side
-		_lane[i] = side*clampf(reach,2.30,edge)
-		if (reach>=edge and side*_slide[i]>0.) or (reach<=2.30 and side*_slide[i]<0.):
-			_slide[i] = 0.
+		var reach := _lane[i]+dt*_slide[i]
+		_lane[i] = clampf(reach,-edge,edge)
+		if absf(reach)>=edge and reach*_slide[i]>0.: _slide[i] = 0.
 		var scale := clampf(1.+_lane[i]*_track.turn(old),.70,1.30)
 		progress[i] += dt*_speed[i]/scale
 		# Preserve car length in the same lane, including on the inside
 		# of hairpins where the line travelled is shorter.
 		for j in 3:
-			if j == i or SIDE[j]!=SIDE[i]: continue
+			if j == i or absf(_lane[i]-_lane[j])>2.36: continue
 			var ahead: float = _track.gap(progress[j],old)
 			if ahead>0. and (ahead+old-progress[i])*scale<4.75:
-				progress[i] = old+ahead-4.75/scale
+				progress[i] = maxf(old,old+ahead-4.75/scale)
 				_speed[i] = minf(_speed[i],_speed[j])
 		_distance[i] += (progress[i]-old)*scale
 		if finish_times[i]==0. and old<goal and progress[i]>=goal:

@@ -8,6 +8,8 @@ const FIRE:=Color("#ff542e")
 const LIME:=Color("#c8fc52")
 const ICE:=Color("#55e8eb")
 const FAINT:=Color(1.,1.,1.,.22)
+const DRIFT_HELP:="空格 + A / D  起漂      松开空格或反打收车"
+const PACE:=["休闲","竞速","专家"]
 var heavy:=SystemFont.new()
 var plain:=SystemFont.new()
 var digital:=SystemFont.new()
@@ -122,6 +124,30 @@ func instruments() -> void:
 			var h:=clampf(pressure/300.,1.,23.)
 			banner(1312+i*17.,523.-h,13.,h,ICE if pressure>90. else FIRE,.12)
 
+func drift_meter() -> void:
+	if not car.drifting and car.reward_time<=0.: return
+	var distance:="%.1f m"%car.drift_distance
+	if not car.drifting:
+		banner(550,729,340,46,DARK)
+		banner(550,729,16,46,ICE)
+		words(580,760,"收漂   "+distance,21,MILK)
+		var bonus:=roundi(car.drift_reward*100.)
+		words(799,760,"氮气  +%d%%"%bonus if bonus>0 else "漂移完成",21,ICE,plain,true)
+		return
+	var angle:=rad_to_deg(car.slip_angle)
+	banner(550,717,340,58,DARK)
+	banner(550,717,21,58,LIME)
+	words(584,750,"漂移",22,LIME)
+	words(670,752,"%d°"%roundi(absf(angle)),30,MILK,digital,true)
+	draw_line(Vector2(720,728),Vector2(720,752),FAINT,2.)
+	words(797,752,distance,28,MILK,digital,true)
+	# Signed sideslip moves the bars towards the sliding rear axle.
+	var extent:=clampf(angle/45.,-1.,1.)*9.
+	for i in range(-9,9):
+		var lit:bool=i>=0 and extent>i or i<0 and extent<i+1
+		banner(720.+i*16.,761.,14.,6.,LIME if lit else FAINT)
+	draw_line(Vector2(719,759),Vector2(719,769),MILK,2.)
+
 func race_bar() -> void:
 	banner(34,32,166,77,DARK)
 	banner(34,32,24,77,FIRE)
@@ -161,12 +187,14 @@ func race_bar() -> void:
 
 func controls() -> void:
 	banner(114,749,1212,41,DARK2,.25)
-	words(720,776,"W  加速      S  刹车 / 倒车      A D  转向      空格  手刹      Shift  氮气      R  复位      C  镜头     V  车头     B  侧拍     F3  物理     Esc  暂停",17,MILK,plain,true)
+	words(720,776,"W  加速      S  刹车 / 倒车      A D  转向      空格  手刹 / 漂移      Shift  氮气      R  复位      C  镜头     V  车头     B  侧拍     F3  物理     Esc  暂停",17,MILK,plain,true)
 
 func option_at(p:Vector2) -> int:
 	for i in 2:
 		if Rect2(46.,235.+119.*i,439.,106.).has_point(p): return i
-	return 2 if Rect2(47.,527.,430.,66.).has_point(p) else -1
+	for i in 3:
+		if Rect2(171.+106.*i,476.,102.,42.).has_point(p): return 3+i
+	return 2 if Rect2(47.,544.,430.,66.).has_point(p) else -1
 
 func start() -> void:
 	for i in 150:
@@ -191,12 +219,19 @@ func start() -> void:
 		for k in line.size(): line[k]+=Vector2(402,y+27.)
 		draw_polyline(line,ink,3.,true)
 		draw_circle(line[0],5.5,accent,true,-1.,true)
-	words(57,500,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(track.length_m*3./1000.),19,MILK)
-	banner(44,527,441,66,LIME)
-	words(73,569,"ENTER",23,DARK,heavy)
-	words(222,570,"开始比赛",26,DARK,heavy)
-	words(430,570,"›",34,DARK,heavy)
-	words(56,636,"撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
+	words(54,504,"对手   TAB",18,MILK,heavy)
+	for i in 3:
+		var x:=171.+106.*i
+		var chosen:bool=i==race.difficulty
+		banner(x,476,102,42,ICE if chosen else DARK,.16)
+		words(x+51.,504,PACE[i],19,DARK if chosen else MILK,heavy,true)
+	banner(44,544,441,66,LIME)
+	words(73,586,"ENTER",23,DARK,heavy)
+	words(222,587,"开始比赛",26,DARK,heavy)
+	words(430,587,"›",34,DARK,heavy)
+	words(56,645,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(track.length_m*3./1000.),18,MILK)
+	words(56,682,DRIFT_HELP,18,ICE)
+	words(56,713,"漂移或撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
 	if race.best>0.:
 		banner(1120,39,278,49,DARK2)
 		words(1146,71,"个人最快   "+timer(race.best),21,LIME)
@@ -214,8 +249,9 @@ func panel(finished:bool) -> void:
 		words(720,386,"总用时    "+timer(race.elapsed)+"      撞碎    %d 件"%race.freight.smashed,22,LIGHT,plain,true)
 		words(720,427,"最快圈    "+timer(race.best),24,LIME,digital,true)
 	else:
-		words(720,385,"C  镜头   V  车头   B  侧拍   M  声音   F  辅助 "+("开" if car.assists else "关"),21,LIGHT,plain,true)
-		words(720,425,"Backspace  重新比赛       Q  选关",19,LIGHT,plain,true)
+		words(720,378,DRIFT_HELP,21,ICE,plain,true)
+		words(720,413,"C  镜头   V  车头   B  侧拍   M  声音   F  辅助 "+("开" if car.assists else "关"),19,LIGHT,plain,true)
+		words(720,446,"Backspace  重新比赛       Q  选关",19,LIGHT,plain,true)
 	banner(560,471,320,60,LIME)
 	words(720,510,"Enter   再跑一次" if finished else "Esc   继续比赛",25,DARK,heavy,true)
 	if finished: words(720,565,"Q  返回选关",16,LIGHT,plain,true)
@@ -227,6 +263,7 @@ func readings() -> void:
 	draw_rect(Rect2(37,165,298,h),DARK)
 	draw_rect(Rect2(37,165,298,3),ICE)
 	words(54,196,"SOMEVOXEL   /   GPU",18,ICE,heavy)
+	words(276,196,"侧滑 %d°"%roundi(absf(rad_to_deg(car.slip_angle))),15,LIGHT,plain,true)
 	words(54,226,"车体     720 Hz        %.1f kg"%car.rig[3],17,MILK)
 	words(54,254,"压溃     %d mm     脱落   %d / 8"%[roundi(car.crush*1000.),car.detached],17,LIGHT)
 	words(54,281,"四轮载荷     左前  右前  左后  右后",15,LIME)
@@ -250,6 +287,7 @@ func _draw() -> void:
 	race_bar()
 	mini_map()
 	instruments()
+	if race.mode==race.RACING: drift_meter()
 	if race.telemetry: readings()
 	if race.mode==race.COUNT or (race.mode==race.RACING and race.elapsed<.66):
 		var msg:="GO!" if race.mode==race.RACING else str(maxi(1,ceili(race.countdown)))

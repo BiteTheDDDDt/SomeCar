@@ -18,6 +18,7 @@ enum { INTRO, COUNT, RACING, PAUSE, FINISHED }
 var mode:=INTRO
 var prior_mode:=INTRO
 var level:=-1
+var difficulty:=1
 var track:Track
 var driver:Driver
 var world:=preload("race_world.gd").new()
@@ -105,6 +106,7 @@ func select_level(index:int) -> void:
 	player=Coupe.new()
 	freight=Freight.new()
 	rivals=Rivals.new()
+	rivals.difficulty=difficulty
 	for node in [freight,player,rivals]: location.add_child(node)
 	if track.offroad:
 		var terrain:=track.field
@@ -115,21 +117,21 @@ func select_level(index:int) -> void:
 		var desert:=Desert.new()
 		location.add_child(desert)
 		desert.build(track)
-		roost=Roost.new()
-		location.add_child(roost)
-		roost.build(track)
 	else:
-		roost=null
 		var road:=Circuit.new()
 		var coast:=Coast.new()
 		location.add_child(road)
 		location.add_child(coast)
 		road.build(track)
 		coast.build(track)
+	roost=Roost.new()
+	location.add_child(roost)
+	roost.build(track)
 	player.build(Color("#fc361b"),27)
 	player.set_offroad(track.offroad)
 	rivals.build(track)
 	freight.build(track,assembly)
+	rivals.set_centres(freight.centres)
 	freight.hit.connect(hit_cargo)
 	rivals.bumped.connect(bump)
 	world.load_track(track,camera)
@@ -300,7 +302,7 @@ func receive(data:Dictionary) -> void:
 func show_player() -> void:
 	player.transform=driver.pose
 	player.visible=view!=2 or mode==INTRO or inspection or close_up
-	player.animate(driver.spin,driver.steer,driver.braking,driver.boosting,driver.crush)
+	player.animate(driver.spin,driver.steer,driver.braking,driver.boosting,driver.crush,driver.rear_spin)
 	player.apply_damage(driver.rig)
 
 func lap_time() -> float:
@@ -337,9 +339,16 @@ func score() -> void:
 		popup="第 %d 圈    %s"%[lap-1,hud.timer(time)]
 		popup_time=2.2
 
+func choose_pace(index:int) -> void:
+	difficulty=index
+	rivals.difficulty=difficulty
+	hud.queue_redraw()
+
 func handle(key:int) -> void:
 	if mode==INTRO and key in [KEY_1,KEY_2,KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
 		select_level(0 if key==KEY_1 else (1 if key==KEY_2 else 1-level))
+	elif mode==INTRO and key==KEY_TAB:
+		choose_pace((difficulty+1)%3)
 	elif key==KEY_F3:
 		telemetry=not telemetry
 	elif key==KEY_M:
@@ -388,7 +397,8 @@ func _unhandled_input(event:InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		if mode==INTRO:
 			var button:=hud.option_at(event.position)
-			if button==2: handle(KEY_ENTER)
+			if button>=3: choose_pace(button-3)
+			elif button==2: handle(KEY_ENTER)
 			elif button>=0: select_level(button)
 		elif mode==FINISHED: handle(KEY_ENTER)
 		elif mode==PAUSE: handle(KEY_ESCAPE)
@@ -415,7 +425,11 @@ func follow(dt:float) -> void:
 		aim=p+f*1.31-side*2.37+Vector3.UP*.84
 		camera.fov=40.
 	else:
-		var along:=f.lerp(track.tangent(driver.lane.x+6.),.11).normalized()
+		# Keep the exit in view while the body rotates across the road.
+		var motion:=driver.velocity.slide(Vector3.UP).normalized()
+		var gap:=smoothstep(.04,.31,absf(driver.slip_angle))
+		var weight:=smoothstep(3.,10.,driver.longitudinal)*(.23+.55*gap)
+		var along:=f.lerp(motion,weight).normalized()
 		cam_dir=along if camera_seed else cam_dir.lerp(along,1.-exp(-dt*10.)).normalized()
 		var u:=clampf(driver.speed/39.,0.,1.)
 		match view:
@@ -513,10 +527,11 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 			wrong=wrong+h if road_dir.dot(driver.velocity)<-1. else 0.
 			jam=jam+h if driver.pose.basis.y.y<.32 or driver.lane.z>10. else 0.
 			if jam>.72: recover()
-			if roost:
+			if track.offroad:
 				roost.update(h,driver,driver.rig,world.delta)
 				sound.terrain(minf(driver.sink*25.,1.),driver.wet,driver.shear)
 			else:
+				roost.asphalt(h,driver)
 				rub_trail()
 	follow(dt)
 	sound.update(dt,driver.rpm,driver.throttle if mode==RACING else 0.,driver.skid if mode==RACING else 0.,

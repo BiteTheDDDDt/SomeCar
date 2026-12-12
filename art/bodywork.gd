@@ -5,7 +5,7 @@ extends RefCounted
 const FINISH:="""
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
-uniform float roll;
+uniform vec2 roll;
 uniform float steering;
 uniform float dent;
 uniform bool braking;
@@ -109,8 +109,9 @@ void vertex() {
             p=vec3(0.);
         }
         centre.y+=springs[i];
-        p.xy=turn(p.xy,-roll);
-        NORMAL.xy=turn(NORMAL.xy,-roll);
+        float wheel_angle=(i<2)?roll.x:roll.y;
+        p.xy=turn(p.xy,-wheel_angle);
+        NORMAL.xy=turn(NORMAL.xy,-wheel_angle);
         if (i<2) {
             p.xz=turn(p.xz,-steering);
             NORMAL.xz=turn(NORMAL.xz,-steering);
