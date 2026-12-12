@@ -5,12 +5,13 @@ extends Node
 const RATE := 22050
 const REF_RPM := 3300.0
 const LOOP_SIZE := 17640 # 44 crank turns at 3300 rpm
-enum { MOTOR, INTAKE, ROAD, TYRES, TURBO, CUE, FIRST_HIT }
+enum { MOTOR, INTAKE, ROAD, TYRES, TURBO, GRAVEL, FORD, CUE, RIP, FIRST_HIT }
 const HIT_VOICES := 3
 static var _loops: Array[AudioStreamWAV] = []
 static var _hits: Array[AudioStreamWAV] = []
 static var _lights: Array[AudioStreamWAV] = []
 static var _victory: AudioStreamWAV
+static var _tear_clip: AudioStreamWAV
 
 class Voice:
 	var player: AudioStreamPlayer
@@ -32,6 +33,10 @@ var _spool := 0.0
 var _next_hit := 0
 var _cooldown := 0.0
 var _last_weight := 0.0
+var _road_input := Vector3.ZERO
+var _sand := 0.0
+var _water := 0.0
+var _tear_time := 0.0
 var _detune := RandomNumberGenerator.new()
 var _audio := PackedByteArray()
 var _fraction := 0.0
@@ -45,6 +50,7 @@ func build(offline := false) -> void:
 		for material in 5: _hits.append(_bake_impact(material))
 		_lights.assign([_chime(false),_chime(true)])
 		_victory = _fanfare()
+		_tear_clip = _panel_tear()
 	for i in FIRST_HIT + HIT_VOICES:
 		var voice := Voice.new()
 		_voices.append(voice)
@@ -91,6 +97,18 @@ func impact(weight: float, material: int) -> void:
 	_start(FIRST_HIT+_next_hit,_hits[clampi(material,0,4)],.35*sqrt(w),pitch)
 	_next_hit = (_next_hit+1) % HIT_VOICES
 
+## Mean of the loaded contact patches. Depth is in metres, slip in m/s.
+func terrain(loose: float, depth: float, slip: float) -> void:
+	_road_input = Vector3(clampf(loose,0.,1.),clampf(depth,0.,.5),absf(slip))
+
+func tear(intensity: float) -> void:
+	if _paused or _muted or _voices.is_empty() or intensity<=0. or _tear_time>0.: return
+	var strength := clampf(intensity,0.,1.)
+	# Multiple failure events may belong to a single departing body panel.
+	_tear_time = .18
+	var pitch := lerpf(1.26,.84,strength)*_detune.randf_range(.96,1.04)
+	_start(RIP,_tear_clip,.38*sqrt(strength),pitch)
+
 func beep(go: bool) -> void:
 	if not _paused and not _muted and not _voices.is_empty():
 		_start(CUE,_lights[int(go)],.21,1.)
@@ -109,17 +127,26 @@ func update(delta: float, rpm: float, throttle: float, skid: float, boost: bool,
 	if _voices.is_empty() or delta <= 0.: return
 	if not _paused:
 		_cooldown -= delta
+		_tear_time -= delta
 		_revs = lerpf(_revs,clampf(rpm,750.,9200.),1.-exp(-24.*delta))
 		_throttle = lerpf(_throttle,clampf(throttle,0.,1.),1.-exp(-17.*delta))
 		_slip = lerpf(_slip,clampf(skid,0.,1.),1.-exp(-25.*delta))
 		_spool = lerpf(_spool,float(boost),1.-exp((-10. if boost else -5.)*delta))
 		var pace := clampf(absf(speed)/45.,0.,1.)
+		var wheelspin := smoothstep(.16,8.,_road_input.z)
+		var moving := sqrt(clampf(1.43*pace+.21*wheelspin,0.,1.))
+		var ford := smoothstep(.001,.259,_road_input.y)
+		_water = lerpf(_water,sqrt(ford),1.-exp(-delta*(28. if ford>_water else 6.)))
+		_sand = lerpf(_sand,sqrt(_road_input.x)*(1.-_water),1.-exp(-16.*delta))
+		var paved := 1.-clampf(_water+_sand,0.,1.)
 		var pitch := _revs/REF_RPM
 		_drive(MOTOR,.081+.054*_revs/8500.+.060*_throttle,pitch)
 		_drive(INTAKE,.018+.126*_throttle,pitch)
-		_drive(ROAD,.115*sqrt(pace),.6+pace*.78)
-		_drive(TYRES,.144*_slip,.75+.27*pace+.11*_slip)
+		_drive(ROAD,.115*sqrt(pace)*(.38+.62*paved),.6+pace*.78)
+		_drive(TYRES,.144*_slip*(.12+.88*paved),.75+.27*pace+.11*_slip)
 		_drive(TURBO,.136*_spool,.70+.34*_spool+.21*pace)
+		_drive(GRAVEL,(.164+.101*wheelspin)*moving*_sand,.71+.62*pace+.19*wheelspin)
+		_drive(FORD,.30*moving*_water,.67+.46*pace+.11*wheelspin)
 	if _offline: _capture(delta)
 	else: _apply_levels()
 
@@ -149,11 +176,18 @@ func _capture(delta: float) -> void:
 		var scale := _headroom()
 		for v in _voices:
 			if not v.clip: continue
+			if v.last_gain==0. and v.gain==0. and v.clip.loop_mode==AudioStreamWAV.LOOP_FORWARD:
+				v.cursor = fposmod(v.cursor+count*v.pitch,LOOP_SIZE)
+				v.last_pitch = v.pitch
+				continue
 			var data := v.clip.data
 			var length := data.size() >> 1
 			var loop := v.clip.loop_mode == AudioStreamWAV.LOOP_FORWARD
 			var cursor := v.cursor
 			var gain := v.gain*scale
+			# New impacts can reduce the safe gain for the whole mix. Apply
+			# this bound immediately, then fade back up on subsequent frames.
+			if scale<1.: v.last_gain = minf(v.last_gain,gain)
 			var step := (v.pitch-v.last_pitch)/count
 			var fade := (gain-v.last_gain)/count
 			for i in count:
@@ -229,7 +263,44 @@ static func _bake_drive() -> void:
 		var squeal := 652.*u+2.7*sin(17.*u)+.9*sin(52.*u)
 		layers[TYRES][i] = (.48*sin(squeal)+.28*sin(1.5*squeal+.16)+.19*sin(2.*squeal))*(.8+.2*sin(8.*u))+.69*rasp*seam
 		layers[TURBO][i] = .11*sin(1304.*u+sin(7.*u))+seam*(1.03*(mid-low)+.32*noise+.28*rasp)
+		layers[GRAVEL][i] = seam*(.26*mid+.18*noise+1.27*low)
+		layers[FORD][i] = seam*(.66*mid+.38*noise+1.07*low+1.65*rumble)*(.78+.13*sin(u*5.)+.09*sin(u*11.))
+	# Grit blows against the underfloor. Water adds lower, pitched bubbles
+	# between the broad bow-wave and spray bands. Wrap tails at the seam.
+	for j in 194:
+		var start := rng.randi_range(0,LOOP_SIZE-1)
+		var level := rng.randf_range(.08,.54)
+		var hz := rng.randf_range(250.,1800.)
+		for k in 315:
+			var t := float(k)/RATE
+			var slot := (start+k)%LOOP_SIZE
+			var tap := sin(TAU*t*hz)+rng.randf_range(-.76,.76)
+			layers[GRAVEL][slot] += tap*level*exp(-363.*t)
+			layers[FORD][slot] += .51*level*sin(TAU*hz*t*(.68+14.*t))*exp(-229.*t)
 	for layer in layers: _loops.append(_pcm(layer,true))
+
+static func _panel_tear() -> AudioStreamWAV:
+	var data := PackedFloat32Array()
+	data.resize(RATE)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 771
+	var rasp := 0.
+	for i in RATE:
+		var t := float(i)/RATE
+		rasp = lerpf(rasp,rng.randf_range(-1.,1.),.48)
+		var ring := sin(TAU*619.*t)+.46*sin(TAU*1423.*t)+.24*sin(TAU*2251.*t)
+		var flex := sin(TAU*(106.*t+4.7*(1.-exp(-39.*t))))
+		var rip := 1.64*rasp*(.73+.23*sin(TAU*48.*t))*exp(-10.*t)
+		data[i] = smoothstep(0.,.001,t)*(.67*flex*exp(-14.*t)+.25*ring*exp(-5.9*t)+rip)
+	for j in 21:
+		var spread := rng.randf()
+		var start := roundi(RATE*(.006+.64*spread*spread))
+		var hz := rng.randf_range(470.,1750.)
+		for i in roundi(.225*RATE):
+			var t := float(i)/RATE
+			var tap := sin(TAU*hz*t)+.48*sin(TAU*1.82*hz*t)+rng.randf_range(-.3,.3)
+			data[start+i] += (.45-.31*spread)*tap*exp(-41.*t)
+	return _pcm(data)
 
 static func _bake_impact(kind: int) -> AudioStreamWAV:
 	# Wood, plastic, masonry, sheet metal, guard rail. A short damped body

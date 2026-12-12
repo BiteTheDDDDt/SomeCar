@@ -80,7 +80,7 @@ try {
     $preset = $preset -replace '(?m)^custom_template/release=.*\r?\n',''
     $preset = $preset.Replace($section, $section + [Environment]::NewLine + 'custom_template/release="' + $release + '"')
     [IO.File]::WriteAllText($presetPath, $preset)
-    & (Join-Path $voxel 'godot/install-resident.ps1') -Module Structure -Destination (Join-Path $project 'addons/somevoxel/gpu/resident')
+    & (Join-Path $voxel 'godot/install-resident.ps1') -Module World -Destination (Join-Path $project 'addons/somevoxel/gpu/resident')
 
     $headless = @('--headless', '--path', $project)
     Invoke-BuildStage 'import' $engine ($headless + @('--editor','--import')) -RetryImport
@@ -101,6 +101,19 @@ try {
         throw "The packaged race did not produce a verified run and a fresh PNG. See $verify\race.log"
     }
     foreach ($png in Get-ChildItem -LiteralPath $captures -File -Filter '*.png') { Save-VerificationFile $png.FullName }
+
+    $desert = Get-OutputFolder (Join-Path $work 'desert')
+    Invoke-BuildStage 'oasis' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+        '--','--race-test','--desert',"--captures=$desert")
+    if (!(Select-String -LiteralPath (Join-Path $work 'oasis.log') -SimpleMatch 'Verified SomeCar race' -Quiet)) {
+        throw "The packaged off-road race failed verification. See $verify\oasis.log"
+    }
+    foreach ($shot in 'start','stream','spray','wall','nose','telemetry','finish') {
+        $source = Join-Path $desert "$shot.png"
+        $target = Join-Path $verify "oasis-$shot.png"
+        Assert-OutputFile $target
+        Copy-Item -LiteralPath $source -Destination $target -Force
+    }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $work $name

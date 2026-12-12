@@ -1,7 +1,19 @@
 extends Node3D
-## SC coupe. One opaque surface for the shell, glazing, lights and rolling gear.
+## SC coupe. Shared paint and glass shader, independently mounted body panels.
 ## Local X points ahead. The datum is the road between the two axles.
 
+const Rig=preload("res://addons/somevoxel/gpu/resident/compound.gd")
+# Front corners, bonnet, doors, rear corners and wing. Each pair is
+# ordered -Z then +Z. These centres and extents are also the physics data.
+const MOUNTS:=[
+	Vector3(2.035,.447,-.478),Vector3(2.035,.447,.478),Vector3(1.63,.765,0.),
+	Vector3(0.,.71,-.85),Vector3(0.,.71,.85),
+	Vector3(-2.03,.55,-.616),Vector3(-2.03,.55,.616),Vector3(-1.97,.978,0.)]
+const EXTENTS:=[
+	Vector3(.215,.333,.48),Vector3(.215,.333,.48),Vector3(.554,.066,.626),
+	Vector3(.92,.522,.226),Vector3(.92,.522,.226),
+	Vector3(.215,.257,.35),Vector3(.215,.257,.35),Vector3(.162,.154,.977)]
+const MASSES:=[5.8,5.8,11.4,16.5,16.5,5.6,5.6,4.1]
 const AXLE:=1.32
 const TRACK:=.82
 const RADIUS:=.355
@@ -19,102 +31,8 @@ const AMBER:=Color("#ff9f12")
 const ICE:=Color("#eafaff")
 enum {MATTE, PAINT, ENAMEL, METAL, WINDOW, STOP, LENS, FIRE, TYRE, MARKER}
 
-const FINISH:="""
-shader_type spatial;
-render_mode diffuse_burley, specular_schlick_ggx;
-uniform float roll;
-uniform float steering;
-uniform float dent;
-uniform bool braking;
-uniform bool boost;
-varying vec3 original;
-
-vec2 turn(vec2 p,float a) {
-    float c=cos(a), s=sin(a);
-    return vec2(c*p.x-s*p.y,s*p.x+c*p.y);
-}
-
-void vertex() {
-    original=VERTEX;
-    if (UV.y>0.5) {
-        vec3 centre=vec3(sign(VERTEX.x)*1.32,.355,sign(VERTEX.z)*.82);
-        vec3 p=VERTEX-centre;
-        p.xy=turn(p.xy,-roll);
-        NORMAL.xy=turn(NORMAL.xy,-roll);
-        if (centre.x>0.) {
-            p.xz=turn(p.xz,-steering);
-            NORMAL.xz=turn(NORMAL.xz,-steering);
-        }
-        VERTEX=centre+p;
-    } else if (UV.x==7.) {
-        if (!boost) {
-            VERTEX=vec3(-2.16,.3,0.);
-        } else {
-            float u=clamp((-VERTEX.x-2.24)/.70,0.,1.);
-            float t=TIME*46.+sign(VERTEX.z)*2.3;
-            VERTEX.x+=u*(.11*sin(t)+.055*cos(t*2.33));
-            VERTEX.y+=u*.03*sin(t*1.31);
-        }
-    } else if (VERTEX.x>1.) {
-        float a=smoothstep(1.05,2.24,VERTEX.x);
-        float mid=1.-smoothstep(.60,.87,abs(VERTEX.z));
-        float crease=sin(a*3.14159)*(.60+.38*cos(13.*a+VERTEX.z));
-        VERTEX.x-=dent*mix(smoothstep(1.67,2.24,VERTEX.x),a,mid);
-        VERTEX.y+=dent*crease*mid*smoothstep(.47,.75,VERTEX.y);
-        VERTEX.z+=dent*.24*VERTEX.z*sin(a*3.14159);
-    }
-}
-
-void fragment() {
-    int mat=int(UV.x+.5);
-    vec3 base=COLOR.rgb;
-    vec3 ray=mat3(INV_VIEW_MATRIX)*reflect(-VIEW,NORMAL);
-    float edge=pow(1.-clamp(dot(VIEW,NORMAL),0.,1.),3.);
-    float sky=smoothstep(-.05,.34,ray.y);
-    vec3 seam=cross(dFdx(VERTEX),dFdy(VERTEX));
-    ROUGHNESS=.66;
-    if (mat==1 || mat==2) {
-        ROUGHNESS=mat==1?.235:.33;
-        METALLIC=mat==1?.36:.08;
-        CLEARCOAT=.86;
-        CLEARCOAT_ROUGHNESS=.21;
-        base*=.80+.21*sky+.20*smoothstep(.3,1.,original.y);
-        base+=vec3(.14,.17,.21)*edge*(.45+sky);
-        if (mat==1) EMISSION=.075*base;
-        if (dent>.002 && original.x>1.1 && dot(seam,seam)>1e-10) {
-            NORMAL=normalize(seam)*sign(dot(seam,NORMAL));
-            float fold=clamp((original.x-1.1)*dent*2.1,0.,.55);
-            base*=1.-fold;
-            ROUGHNESS+=fold*.6;
-        }
-    } else if (mat==3) {
-        METALLIC=.78;
-        ROUGHNESS=.26;
-    } else if (mat==4) {
-        ROUGHNESS=.13;
-        METALLIC=.38;
-        base+=vec3(.043,.086,.127)*(sky+edge);
-        base+=vec3(.047,.064,.085)*smoothstep(.86,.90,ray.y);
-    } else if (mat==5) {
-        ROUGHNESS=.18;
-        EMISSION=braking?vec3(4.8,.16,.032):vec3(.74,.004,.002);
-    } else if (mat==6) {
-        ROUGHNESS=.16;
-        EMISSION=base*2.1;
-    } else if (mat==7) {
-        float u=clamp((-original.x-2.24)/.70,0.,1.);
-        base=mix(vec3(.64,1.,1.),vec3(.034,.26,1.),smoothstep(.0,.65,u));
-        EMISSION=base*(4.2-3.*u);
-    } else if (mat==8) {
-        ROUGHNESS=.82;
-    } else if (mat==9) {
-        ROUGHNESS=.21;
-        EMISSION=.48*base;
-    }
-    ALBEDO=base;
-}
-"""
-
+const Bodywork=preload("bodywork.gd")
+const TREAD:=10
 # Five-row vector lettering keeps the racing numbers crisp at close range.
 const FONT:={
 	"0":[14,17,17,17,14], "1":[4,12,4,4,14], "2":[30,1,14,16,31],
@@ -127,13 +45,49 @@ static var _finish:Shader
 var _material:ShaderMaterial
 var _paint:Color
 var _number:String
-var _p:=PackedVector3Array()
-var _n:=PackedVector3Array()
-var _t:=PackedVector2Array()
-var _c:=PackedColorArray()
 var _rolling:=false
+var _offroad:=false
+var _piece:=-1
+var _panels:Array[MeshInstance3D]=[]
+var _body:MeshInstance3D
+var _sections:Array[Section]=[]
+var _field:=PackedVector3Array()
+var _damage:=PackedVector4Array()
+
+class Section extends RefCounted:
+	var p:=PackedVector3Array()
+	var n:=PackedVector3Array()
+	var t:=PackedVector2Array()
+	var c:=PackedColorArray()
+
+	func merge(src:Section) -> void:
+		p.append_array(src.p)
+		n.append_array(src.n)
+		t.append_array(src.t)
+		c.append_array(src.c)
+
+	func bake() -> ArrayMesh:
+		var arrays:=[]
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX]=p
+		arrays[Mesh.ARRAY_NORMAL]=n
+		arrays[Mesh.ARRAY_COLOR]=c
+		arrays[Mesh.ARRAY_TEX_UV]=t
+		var mesh:=ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+		return mesh
+
+func _surface(section:Section,label:String) -> MeshInstance3D:
+	var model:=MeshInstance3D.new()
+	model.name=label
+	model.mesh=section.bake()
+	model.material_override=_material
+	model.extra_cull_margin=.55
+	add_child(model)
+	return model
 
 func build(paint:Color,number:int) -> void:
+	for i in MOUNTS.size()+1: _sections.append(Section.new())
 	_paint=paint
 	_number="%02d"%posmod(number,100)
 	_box(Vector3(0.,.201,0.),Vector3(4.32,.13,1.45),INK)
@@ -144,55 +98,95 @@ func build(paint:Color,number:int) -> void:
 	_tail()
 	_nose()
 	_roof()
+	_mechanicals()
 	_rolling=true
 	for side:float in [-1.,1.]:
 		for axle:float in [-AXLE,AXLE]: _wheel(axle,side)
 	_rolling=false
-	var arrays:=[]
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX]=_p
-	arrays[Mesh.ARRAY_NORMAL]=_n
-	arrays[Mesh.ARRAY_COLOR]=_c
-	arrays[Mesh.ARRAY_TEX_UV]=_t
-	var mesh:=ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	if _finish==null:
 		_finish=Shader.new()
-		_finish.code=FINISH
+		_finish.code=Bodywork.FINISH
 	_material=ShaderMaterial.new()
 	_material.shader=_finish
-	mesh.surface_set_material(0,_material)
-	var model:=MeshInstance3D.new()
-	model.name="Coupe"
-	model.mesh=mesh
-	add_child(model)
-	_p.clear()
-	_n.clear()
-	_t.clear()
-	_c.clear()
+	_material.set_shader_parameter("offroad",_offroad)
+	_field.resize(7)
+	_damage.resize(8)
+	_material.set_shader_parameter("columns",_field)
+	_material.set_shader_parameter("damage",_damage)
+	# Rivals continue to use one single draw. A structural instance will
+	# split its mesh once, when the first live pose packet arrives.
+	var all:=Section.new()
+	for section in _sections: all.merge(section)
+	_body=_surface(all,"Coupe")
+
+func set_offroad(enabled:bool) -> void:
+	_offroad=enabled
+	if _material: _material.set_shader_parameter("offroad",enabled)
 
 func animate(distance:float,steer:float,braking:bool,boost:bool,crush:float) -> void:
 	if not _material: return
-	_material.set_shader_parameter("roll",fposmod(distance/RADIUS,TAU))
+	_material.set_shader_parameter("roll",fposmod(distance/(.405 if _offroad else RADIUS),TAU))
 	_material.set_shader_parameter("steering",steer)
 	_material.set_shader_parameter("braking",braking)
 	_material.set_shader_parameter("boost",boost)
-	_material.set_shader_parameter("dent",clampf(crush,0.,.3))
+	_material.set_shader_parameter("dent",clampf(crush,0.,.46))
+
+func _separate() -> void:
+	_body.mesh=_sections[0].bake()
+	for i in MOUNTS.size():
+		_panels.append(_surface(_sections[i+1],"Panel_%d"%i))
+	_sections.clear()
+	_material.set_shader_parameter("structural",true)
+
+func apply_damage(rig:PackedFloat32Array) -> void:
+	if rig.size()<Rig.WORDS or not _material: return
+	if _panels.is_empty(): _separate()
+	var j:=Rig.SUPPORT
+	_material.set_shader_parameter("springs",Vector4(rig[j],rig[j+1],rig[j+2],rig[j+3]))
+	for i in 7:
+		j=Rig.NODE+i*4
+		_field[i]=Vector3(rig[j],rig[j+28],rig[j+56])
+	for i in 8:
+		j=Rig.DAMAGE+i*4
+		_damage[i]=Vector4(clampf(rig[j],0.,1.),smoothstep(15.,2350.,rig[j+1]),
+			smoothstep(24.,420.,rig[j+2]),rig[j+3])
+	_material.set_shader_parameter("columns",_field)
+	_material.set_shader_parameter("damage",_damage)
+	for i in 8:
+		j=Rig.PART+i*16
+		var panel:=_panels[i]
+		if rig[j+3]>0.:
+			if not panel.top_level:
+				# Freeze the damage field at release. Future impacts must
+				# not modify a panel left on the other side of the circuit.
+				var detached:ShaderMaterial=_material.duplicate()
+				detached.set_shader_parameter("released",true)
+				detached.set_shader_parameter("socket",MOUNTS[i])
+				panel.material_override=detached
+				panel.top_level=true
+			var p:=Vector3(rig[j],rig[j+1],rig[j+2])
+			var q:=Quaternion(rig[j+4],rig[j+5],rig[j+6],rig[j+7]).normalized()
+			panel.transform=Transform3D(Basis(q),p).translated_local(-MOUNTS[i])
+		elif panel.top_level:
+			panel.top_level=false
+			panel.transform=Transform3D.IDENTITY
+			panel.material_override=_material
 
 func _tri(a:Vector3,b:Vector3,c:Vector3,out:Vector3,color:Color,mat:=MATTE) -> void:
 	var normal:=(b-a).cross(c-a)
 	if normal.length_squared()<1.e-16: return
 	var reverse:=normal.dot(out)>0.
 	normal=normal.normalized()*(1. if reverse else -1.)
-	_p.append(a)
-	_p.append(c if reverse else b)
-	_p.append(b if reverse else c)
-	var tex:=Vector2(mat,float(_rolling))
+	var group:=_sections[_piece+1]
+	group.p.append(a)
+	group.p.append(c if reverse else b)
+	group.p.append(b if reverse else c)
+	var tex:=Vector2(mat,1 if _rolling else (0 if _piece<0 else 2+_piece))
 	var tint:=color.srgb_to_linear()
 	for i in 3:
-		_n.append(normal)
-		_c.append(tint)
-		_t.append(tex)
+		group.n.append(normal)
+		group.c.append(tint)
+		group.t.append(tex)
 
 func _q(a:Vector3,b:Vector3,c:Vector3,d:Vector3,out:Vector3,color:Color,mat:=MATTE) -> void:
 	_tri(a,b,c,out,color,mat)
@@ -278,10 +272,22 @@ func _shell(s:float) -> void:
 	for step:Vector2 in edge:
 		var a:=_station(step.x,step.y,s)
 		if not previous.is_empty():
+			var mid_x:float=(previous[0].x+a[0].x)*.5
+			var group:int=0 if s<0. else 1
+			# Preserve the arches and sill. The door spans the opening
+			# between them. The bonnet replaces the central deck skin.
 			for j in 5:
+				_piece=-1
+				if absf(mid_x)<.907:
+					if j>=3: continue
+					_piece=3+group
+				elif mid_x>1.04 and j==4: continue
+				elif mid_x>1.82 and j<3: _piece=group
+				elif mid_x< -1.82 and j<3: _piece=5+group
 				var out:=side if j==0 else (Vector3.UP+side if j==1 else Vector3.UP)
 				_q(previous[j],a[j],a[j+1],previous[j+1],out,_paint,PAINT)
-			if s>0.: _stripes(previous[5],a[5],Vector3.UP)
+			_piece=-1
+			if s>0. and mid_x<-.908: _stripes(previous[5],a[5],Vector3.UP)
 			var from:=previous[0]
 			var to:=a[0]
 			var inner:=Vector3(0.,0.,.66*s)
@@ -339,9 +345,19 @@ func _greenhouse(s:float) -> void:
 			_q(bottom.lerp(top,.818)+axis*.013,foot.lerp(tip,.818)-side*.058+axis*.013,
 				foot.lerp(tip,.95)-side*.055+axis*.013,bottom.lerp(top,.95)+axis*.013,axis,DARK)
 		_q(foot,bottom,Vector3(bottom.x,.762,0.),Vector3(foot.x,.769,foot.z),axis,_paint,PAINT)
-	_q(lower_c,lower_a,roof_a,roof_c,side,_paint,PAINT)
-	_q(lower_c,lower_a,lower_a-Vector3.UP*.075,lower_c-Vector3.UP*.08,side,_paint,PAINT)
-	var foot_l:=Vector3(-.988,.882,.830*s)
+	var aft:=Vector3(-.908,.859,.807*s)
+	var fore:=Vector3(.908,.829,.796*s)
+	_q(lower_c,aft,Vector3(-.530,1.24,.620*s),roof_c,side,_paint,PAINT)
+	_tri(roof_a,fore,lower_a,side,_paint,PAINT)
+	_bar(lower_c,aft,.033,_paint,PAINT)
+	_bar(lower_a,fore,.029,_paint,PAINT)
+	_piece=3 if s<0. else 4
+	_q(aft,fore,roof_a,Vector3(-.530,1.24,.620*s),side,_paint,PAINT)
+	_q(aft,fore,Vector3(.908,.789,.751*s),Vector3(-.908,.79,.751*s),side,_paint,PAINT)
+	_bar(aft,fore,.022,DARK)
+	_bar(aft,Vector3(-.530,1.24,.620*s),.024,DARK)
+	_bar(roof_a,fore,.021,_paint,PAINT)
+	var foot_l:=Vector3(-.895,.882,.830*s)
 	var foot_r:=Vector3(.882,.873,.808*s)
 	var top_l:=Vector3(-.57,1.207,.673*s)
 	var top_r:=Vector3(.216,1.207,.673*s)
@@ -355,6 +371,7 @@ func _greenhouse(s:float) -> void:
 	_bar(Vector3(.65,.898,.808*s),Vector3(.56,.962,.977*s),.021,DARK)
 	_box(Vector3(.568,.968,.991*s),Vector3(.134,.087,.164),_paint,PAINT)
 	_rect(Vector3(.498,.968,.991*s),side*.065,Vector3.UP*.03,Vector3.LEFT,STEEL,METAL)
+	_piece=-1
 
 func _roof() -> void:
 	var top:=Vector3.UP
@@ -368,7 +385,14 @@ func _roof() -> void:
 	_bar(Vector3(-.515,1.258,-.39),Vector3(-.633,1.447,-.39),.005,INK)
 
 func _door(s:float) -> void:
+	_piece=3 if s<0. else 4
 	var side:=Vector3.BACK*s
+	_box(Vector3(0.,.49,.831*s),Vector3(1.808,.606,.080),DARK)
+	_rect(Vector3(0.,.506,.789*s),Vector3.RIGHT*.733,Vector3.UP*.206,-side,SLATE)
+	_box(Vector3(.15,.543,.768*s),Vector3(.548,.047,.076),INK)
+	_box(Vector3(.241,.641,.774*s),Vector3(.135,.023,.05),STEEL,METAL)
+	for end:float in [-1.,1.]:
+		_box(Vector3(.90*end,.487,.893*s),Vector3(.011,.56,.148),SLATE)
 	_rect(Vector3(.03,.53,.948*s),Vector3.RIGHT*.299,Vector3.UP*.194,side,MILK,ENAMEL)
 	_label(_number,Vector3(.03,.528,.953*s),Vector3.RIGHT*.462*s,Vector3.UP*.265,DARK)
 	_rect(Vector3(-.37,.701,.951*s),Vector3.RIGHT*.073,Vector3.UP*.015,side,DARK)
@@ -386,28 +410,35 @@ func _door(s:float) -> void:
 			Vector3(dx+.126,.64,.986*s),side,MILK,ENAMEL)
 	_bar(Vector3(.80,.794,.969*s),Vector3(.806,.264,.974*s),.006,DARK)
 	_bar(Vector3(-.46,.793,.953*s),Vector3(-.399,.668,.952*s),.006,DARK)
-	_rect(Vector3(-1.99,.488,.958*s),Vector3.RIGHT*.066,Vector3.UP*.024,side,AMBER,MARKER)
+	_piece=-1
 
 func _tail() -> void:
 	var rear:=Vector3.LEFT
 	var up:=Vector3.UP
 	var z:=Vector3.BACK
-	_box(Vector3(-2.12,.489,0.),Vector3(.12,.638,1.752),_paint,PAINT)
+	_box(Vector3(-2.12,.489,0.),Vector3(.12,.638,.550),_paint,PAINT)
 	_stripes(Vector3(-2.18,.806,0.),Vector3(-2.18,.468,0.),rear)
 	# Deep wraparound tail panel. The LED blades are self-lit, so the
 	# brake remains readable with the sun directly behind the car.
-	_box(Vector3(-2.185,.586,0.),Vector3(.026,.211,1.712),INK)
-	_box(Vector3(-2.204,.462,0.),Vector3(.048,.049,1.771),DARK)
-	_box(Vector3(-2.202,.379,0.),Vector3(.061,.112,1.768),_paint,PAINT)
+	_box(Vector3(-2.185,.586,0.),Vector3(.026,.211,.55),INK)
+	_box(Vector3(-2.204,.462,0.),Vector3(.048,.049,.55),DARK)
+	_box(Vector3(-2.202,.379,0.),Vector3(.061,.112,.55),_paint,PAINT)
 	_rect(Vector3(-2.234,.367,0.),z*.281,up*.084,rear,INK)
 	_rect(Vector3(-2.237,.367,0.),z*.224,up*.061,rear,MILK,ENAMEL)
 	_label("SC-"+_number,Vector3(-2.241,.367,0.),z*.397,up*.09,INK,.05)
-	_rect(Vector3(-2.201,.638,0.),z*.307,up*.019,rear,RED,STOP)
+	_rect(Vector3(-2.201,.638,0.),z*.269,up*.019,rear,RED,STOP)
 	# Brushed alloy emblem.
 	for s:float in [-1.,1.]:
 		var side:=z*s
 		_q(Vector3(-2.21,.536,.018*s),Vector3(-2.21,.536,.076*s),Vector3(-2.21,.596,.166*s),
 			Vector3(-2.21,.596,.116*s),rear,ALLOY,METAL)
+		_piece=5 if s<0. else 6
+		_box(Vector3(-2.12,.560,.576*s),Vector3(.12,.496,.600),_paint,PAINT)
+		_box(Vector3(-2.185,.586,.565*s),Vector3(.026,.211,.578),INK)
+		_box(Vector3(-2.204,.462,.580*s),Vector3(.048,.049,.607),DARK)
+		_box(Vector3(-2.202,.379,.580*s),Vector3(.061,.112,.607),_paint,PAINT)
+		_box(Vector3(-2.046,.589,.592*s),Vector3(.055,.158,.451),DARK)
+		_rect(Vector3(-1.99,.488,.948*s),Vector3.RIGHT*.066,up*.024,side,AMBER,MARKER)
 		_rect(Vector3(-2.202,.585,.594*s),z*.249,up*.083,rear,SLATE)
 		_rect(Vector3(-2.205,.585,.594*s),z*.239,up*.075,rear,INK)
 		for i in 3:
@@ -421,21 +452,26 @@ func _tail() -> void:
 		_rect(Vector3(-2.211,.589,.806*s),z*.013,up*.066,rear,AMBER,MARKER)
 		_rect(Vector3(-2.21,.546,.305*s),z*.034,up*.018,rear,ALLOY,METAL)
 		_rect(Vector3(-2.235,.387,.732*s),z*.084,up*.012,rear,RED,MARKER)
+		_piece=-1
 		_box(Vector3(-2.148,.218,.743*s),Vector3(.145,.18,.306),DARK)
 		_exhaust(.642*s)
+		_piece=7
 		# Machined swan-neck wing supports with a sloping web.
 		_bar(Vector3(-1.871,.832,.583*s),Vector3(-1.949,1.051,.583*s),.029,DARK)
 		_bar(Vector3(-2.047,.83,.583*s),Vector3(-1.945,1.051,.583*s),.023,STEEL,METAL)
 		_box(Vector3(-1.969,1.055,.956*s),Vector3(.32,.148,.029),_paint,PAINT)
 		_rect(Vector3(-1.97,1.055,.973*s),Vector3.RIGHT*.085,up*.021,side,MILK,ENAMEL)
+		_piece=-1
 		# A pair of vents recessed into the engine cover.
 		_box(Vector3(-1.61,.863,.426*s),Vector3(.438,.024,.235),INK)
 		for i in 5:
 			_box(Vector3(-1.782+i*.08,.882,.426*s),Vector3(.040,.021,.208),SLATE)
+	_piece=7
 	_box(Vector3(-1.955,1.047,0.),Vector3(.276,.048,1.914),DARK)
 	_box(Vector3(-2.083,1.076,0.),Vector3(.038,.036,1.896),_paint,PAINT)
 	_stripes(Vector3(-2.06,1.071,0.),Vector3(-1.818,1.071,0.),up)
 	_rect(Vector3(-2.095,1.048,0.),z*.361,up*.012,rear,RED,STOP)
+	_piece=-1
 	# Diffuser. The blades have distinct faces and are visible on rebound.
 	_box(Vector3(-2.14,.224,0.),Vector3(.15,.185,1.166),INK)
 	_box(Vector3(-2.12,.129,0.),Vector3(.24,.043,1.847),DARK)
@@ -465,27 +501,120 @@ func _nose() -> void:
 	var front:=Vector3.RIGHT
 	var up:=Vector3.UP
 	var z:=Vector3.BACK
-	_box(Vector3(2.12,.427,0.),Vector3(.12,.565,1.748),_paint,PAINT)
-	_box(Vector3(2.128,.148,0.),Vector3(.222,.064,1.87),DARK)
-	_box(Vector3(2.205,.172,0.),Vector3(.064,.023,1.843),MILK,ENAMEL)
-	_box(Vector3(2.18,.307,0.),Vector3(.047,.214,.961),INK)
-	for i in range(-3,4):
-		_rect(Vector3(2.207,.307,i*.119),z*.007,up*.081,front,SLATE)
-	_stripes(Vector3(2.18,.707,0.),Vector3(2.18,.431,0.),front)
 	for s:float in [-1.,1.]:
+		_piece=0 if s<0. else 1
+		# Segment the bumper across all seven crush columns and three
+		# heights instead of moving only the outer corners of a wide box.
+		for row in 4:
+			var low:float=[.145,.28,.405,.53][row]
+			var high:float=[.28,.405,.53,.711][row]
+			for col in 6:
+				var u:=(col+.5)*.146
+				var paint:=INK if u<.43 and row==1 else _paint
+				var mat:=MATTE if paint==INK else PAINT
+				_box(Vector3(2.12,.5*(low+high),u*s),Vector3(.12,high-low,.146),paint,mat)
+		_box(Vector3(2.128,.148,.467*s),Vector3(.222,.064,.932),DARK)
+		_box(Vector3(2.205,.172,.462*s),Vector3(.064,.023,.92),MILK,ENAMEL)
+		for i in 4:
+			var u:=(i+.5)*.106
+			_rect(Vector3(2.184,.308,u*s),z*.052,up*.094,front,INK)
+			_rect(Vector3(2.188,.308,u*s),z*.007,up*.083,front,SLATE)
+		var bands:=[Vector2(-.243,-.158),Vector2(-.112,-.001)] if s<0. else [Vector2(.001,.246)]
+		for band:Vector2 in bands:
+			_rect(Vector3(2.183,.564,.5*(band.x+band.y)),z*.5*(band.y-band.x),up*.135,front,MILK,ENAMEL)
 		_box(Vector3(2.18,.556,.596*s),Vector3(.046,.172,.502),DARK)
 		for h:float in [.495,.685]:
 			_rect(Vector3(2.207,.56,h*s),z*.083,up*.05,front,ICE,LENS)
 		_rect(Vector3(2.211,.57,.815*s),z*.018,up*.059,front,AMBER,MARKER)
 		_rect(Vector3(2.188,.303,.681*s),z*.131,up*.082,front,INK)
 		_rect(Vector3(2.191,.307,.681*s),z*.086,up*.037,front,MILK,LENS)
+		_box(Vector3(2.046,.557,.589*s),Vector3(.080,.147,.422),SLATE)
+		_box(Vector3(2.01,.55,.594*s),Vector3(.048,.088,.087),DARK)
+	_piece=2
+	# Closed bonnet section. Paint and racing stripes share the same
+	# tessellation, with seams at the nodes and along two buckling ridges.
+	var zs:=[-.626,-.46,-.30,-.243,-.158,-.112,0.,.105,.246,.30,.46,.626]
+	var xs:=[1.041,1.15,1.27,1.38,1.442,1.54,1.62,1.71,1.81,1.9,2.02,2.106,2.18]
+	for i in range(1,xs.size()):
+		var x0:float=xs[i-1]
+		var x1:float=xs[i]
+		var p:=Vector3(x0,_deck(x0)+.004,0.)
+		var q:=Vector3(x1,_deck(x1)+.004,0.)
+		for k in range(1,zs.size()):
+			var left:float=zs[k-1]
+			var right:float=zs[k]
+			var mid:=(left+right)*.5
+			var stripe:bool=(mid>-.243 and mid<-.158) or (mid>-.112 and mid<.246)
+			var a:=p+z*left
+			var b:=p+z*right
+			var c:=q+z*right
+			var d:=q+z*left
+			var t:=up*.029
+			_q(a,b,c,d,up,MILK if stripe else _paint,ENAMEL if stripe else PAINT)
+			_q(a-t,b-t,c-t,d-t,-up,SLATE)
+			if i==1: _q(a,b,b-t,a-t,-front,DARK)
+			if i==xs.size()-1: _q(d,c,c-t,d-t,front,_paint,PAINT)
+			if k==1: _q(a,d,d-t,a-t,-z,DARK)
+			if k==zs.size()-1: _q(b,c,c-t,b-t,z,DARK)
+	for s:float in [-1.,1.]:
 		for j in 4:
 			var x:=1.256+j*.085
-			var h:=_deck(x)+.004
+			var h:=_deck(x)+.011
 			_q(Vector3(x,h,.33*s),Vector3(x,h,.556*s),Vector3(x+.055,h-.008,.556*s),
 				Vector3(x+.055,h-.008,.33*s),up,INK)
-		# Flush catches on the bonnet.
-		_rect(Vector3(1.908,_deck(1.908)+.014,.548*s),Vector3.RIGHT*.035,z*.027,up,STEEL,METAL)
+		_rect(Vector3(1.908,_deck(1.908)+.015,.548*s),Vector3.RIGHT*.035,z*.027,up,STEEL,METAL)
+		for x:float in [1.22,1.68,2.04]:
+			_box(Vector3(x,_deck(x)-.030,.312*s),Vector3(.040,.016,.59),DARK)
+	_piece=-1
+
+func _mechanicals() -> void:
+	# Chassis-mounted assemblies remain visible through missing panels.
+	# The radiator and cooling ducts sit behind the detachable front skin.
+	_box(Vector3(1.524,.412,0.),Vector3(1.01,.24,1.21),INK)
+	_box(Vector3(1.927,.517,0.),Vector3(.122,.31,1.17),DARK)
+	_box(Vector3(1.417,.547,0.),Vector3(.44,.163,.501),STEEL,METAL)
+	for i in range(-4,5):
+		_box(Vector3(1.412,.646,.052*i),Vector3(.381,.044,.026),SLATE)
+	for i in 8:
+		_box(Vector3(1.997,.39+i*.038,0.),Vector3(.019,.012,1.09),STEEL,METAL)
+	_box(Vector3(1.973,.298,0.),Vector3(.105,.11,1.644),STEEL,METAL)
+	_box(Vector3(-1.927,.399,0.),Vector3(.156,.136,1.627),STEEL,METAL)
+	_box(Vector3(-1.861,.544,0.),Vector3(.214,.48,1.592),INK)
+	for s:float in [-1.,1.]:
+		var side:=Vector3.BACK*s
+		_bar(Vector3(1.067,.588,.554*s),Vector3(1.89,.486,.545*s),.043,SLATE)
+		_bar(Vector3(1.459,.549,.239*s),Vector3(1.259,.668,.463*s),.042,DARK)
+		_box(Vector3(1.23,.628,.428*s),Vector3(.114,.16,.119),BRASS,METAL)
+		_box(Vector3(1.886,.529,.759*s),Vector3(.11,.29,.178),INK)
+		_box(Vector3(1.97,.561,.659*s),Vector3(.057,.102,.175),SLATE)
+		# Tail lamp plug, rear bulkhead and abandoned wing sockets.
+		_box(Vector3(-1.95,.572,.595*s),Vector3(.103,.211,.4),SLATE)
+		_box(Vector3(-2.008,.58,.608*s),Vector3(.045,.076,.153),DARK)
+		_bar(Vector3(-2.028,.598,.605*s),Vector3(-2.039,.464,.494*s),.012,BRASS)
+		_box(Vector3(-1.953,.844,.583*s),Vector3(.258,.031,.089),SLATE)
+		# Roll cage, sill, bucket seats and harnesses.
+		_box(Vector3(-.248,.48,.392*s),Vector3(.506,.143,.512),DARK)
+		_box(Vector3(-.518,.68,.392*s),Vector3(.117,.539,.481),SLATE)
+		_box(Vector3(-.536,1.007,.392*s),Vector3(.155,.227,.272),DARK)
+		_box(Vector3(-.417,.71,.625*s),Vector3(.301,.449,.081),DARK)
+		_bar(Vector3(-.64,.315,.679*s),Vector3(-.48,1.21,.573*s),.032,MILK)
+		_bar(Vector3(-.84,.304,.719*s),Vector3(.87,.618,.693*s),.03,STEEL,METAL)
+		for dz:float in [-.093,.093]:
+			_bar(Vector3(-.434,.959,.392*s+dz),Vector3(-.369,.519,.392*s+dz),.027,RED)
+		_box(Vector3(0.,.304,.746*s),Vector3(1.97,.189,.159),INK)
+		_box(Vector3(.86,.66,.656*s),Vector3(.146,.324,.18),SLATE)
+		_box(Vector3(-.855,.609,.677*s),Vector3(.154,.598,.21),SLATE)
+		for bolt:float in [-.774,.735]:
+			_rect(Vector3(bolt,.328,.832*s),Vector3.RIGHT*.014,Vector3.UP*.019,side,ALLOY,METAL)
+	_box(Vector3(-.83,.595,0.),Vector3(.117,.61,1.361),DARK)
+	_box(Vector3(.707,.688,0.),Vector3(.38,.237,1.37),DARK)
+	_bar(Vector3(-.457,1.149,-.596),Vector3(-.457,1.149,.596),.036,MILK)
+	_bar(Vector3(.697,.652,-.392),Vector3(.354,.705,-.392),.046,SLATE)
+	for i in 12:
+		var a:=TAU*i/12.
+		var b:=TAU*(i+1)/12.
+		var pos:=Vector3(.364,.706,-.392)
+		_bar(pos+Vector3(0.,sin(a),cos(a))*.149,pos+Vector3(0.,sin(b),cos(b))*.149,.017,INK)
 
 func _wheel(axle:float,s:float) -> void:
 	var centre:=Vector3(axle,RADIUS,TRACK*s)
@@ -520,6 +649,20 @@ func _wheel(axle:float,s:float) -> void:
 		if i%16 in [0,1,2,3,4]:
 			_q(centre+u*.277+side*.150,centre+v*.277+side*.150,centre+v*.287+side*.150,
 				centre+u*.287+side*.150,side,MILK,ENAMEL)
+		# Shoulder cleats are collapsed into the hub by the shader on
+		# road tyres. Rally tyres use the same axle and a larger casing.
+		for flank:float in [-1.,1.]:
+			var tooth_offset:=side*flank*.12
+			var inner:=centre+(u+v)*.177+side*flank*.007
+			var edge:=centre+tooth_offset+(u*.12+v*.235)
+			var tangent:=(v-u).normalized()*.016
+			var lift:=(u+v).normalized()*.009
+			_q(inner-tangent+lift,edge-tangent+lift,edge+tangent+lift,inner+tangent+lift,
+				u,Color("#24252c"),TREAD)
+			_q(edge-tangent+lift,edge-tangent-lift,edge+tangent-lift,edge+tangent+lift,
+				side*flank,INK,TREAD)
+			_q(inner+tangent-lift,edge+tangent-lift,edge+tangent+lift,inner+tangent+lift,
+				tangent,DARK,TREAD)
 	for j in 6:
 		var angle:=TAU*j/6.
 		var radial:=Vector3(cos(angle),sin(angle),0.)

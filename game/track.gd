@@ -10,6 +10,14 @@ const KNOTS:=[
 	Vector3(17,0,152),Vector3(-21,0,148),Vector3(-76,0,176),
 	Vector3(-122,0,151),Vector3(-137,0,116),Vector3(-114,0,78),
 	Vector3(-113,0,34),Vector3(-92,0,6),Vector3(-48,0,0)]
+const DUNES:=[
+	Vector3(0,0,0), Vector3(64,0,0), Vector3(109,0,-6), Vector3(151,0,17),
+	Vector3(147,0,58), Vector3(101,0,85), Vector3(89,0,120), Vector3(65,0,165),
+	Vector3(25,0,174), Vector3(-19,0,143), Vector3(-64,0,146), Vector3(-119,0,170),
+	Vector3(-151,0,139), Vector3(-140,0,97), Vector3(-90,0,79), Vector3(-68,0,52), Vector3(-46,0,7)]
+const Field:=preload("res://game/desert_field.gd")
+var field:Field
+var offroad:=false
 var length_m:=0.
 var samples:=PackedVector3Array()
 var headings:=PackedVector3Array()
@@ -17,14 +25,16 @@ var step:=0.
 var cells:={}
 var n:=0
 
-func _init() -> void:
+func _init(dunes:=false) -> void:
+	offroad=dunes
+	var knots:=DUNES if offroad else KNOTS
 	var path:=Curve3D.new()
 	path.bake_interval=.3
-	for i in KNOTS.size()+1:
-		var k:=i%KNOTS.size()
-		var a:Vector3=KNOTS[k-1]
-		var b:Vector3=KNOTS[k]
-		var c:Vector3=KNOTS[(k+1)%KNOTS.size()]
+	for i in knots.size()+1:
+		var k:=i%knots.size()
+		var a:Vector3=knots[k-1]
+		var b:Vector3=knots[k]
+		var c:Vector3=knots[(k+1)%knots.size()]
 		var axis:=(c-a).normalized()*.34
 		path.add_point(b,-axis*b.distance_to(a),axis*b.distance_to(c))
 	length_m=path.get_baked_length()
@@ -41,6 +51,11 @@ func _init() -> void:
 				cells[key].append(i)
 	for i in n: headings.append((samples[(i+1)%n]-samples[i-1]).normalized())
 
+	if offroad:
+		var terrain:=Field.new()
+		terrain.build(self)
+		field=terrain
+
 func tangent(s:float) -> Vector3:
 	var q:=fposmod(s,length_m)/step
 	var i:=floori(q)%n
@@ -50,6 +65,18 @@ func right(s:float) -> Vector3:
 	return tangent(s).cross(Vector3.UP)
 
 func point(s:float,offset:=0.) -> Vector3:
+	var p:=flat_point(s,offset)
+	if field: p.y=field.sample(p.x,p.z).x
+	return p
+
+func surface_basis(s:float,offset:=0.) -> Basis:
+	if not field: return basis(s)
+	var x:=(point(s+1.36,offset)-point(s-1.36,offset)).normalized()
+	var z:=(point(s,offset+.8)-point(s,offset-.8)).normalized()
+	var y:=z.cross(x).normalized()
+	return Basis(x,y,x.cross(y))
+
+func flat_point(s:float,offset:=0.) -> Vector3:
 	var q:=fposmod(s,length_m)/step
 	var i:=floori(q)%n
 	return samples[i].lerp(samples[(i+1)%n],q-floorf(q))+offset*right(s)
@@ -90,4 +117,4 @@ func closest(p:Vector3) -> Vector3:
 		if d<=best:
 			s=(i+t)*step
 			best=d
-	return Vector3(fposmod(s,length_m),(p-point(s)).dot(right(s)),sqrt(best))
+	return Vector3(fposmod(s,length_m),(p-flat_point(s)).dot(right(s)),sqrt(best))

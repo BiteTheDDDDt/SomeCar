@@ -6,25 +6,30 @@ const Circuit=preload("../art/circuit.gd")
 const Coast=preload("../art/coast.gd")
 const Coupe=preload("../art/coupe.gd")
 const Freight=preload("../art/freight.gd")
+const Desert=preload("../art/desert.gd")
+const Roost=preload("../art/roost.gd")
 const Sound=preload("motor_audio.gd")
 const Rivals=preload("rivals.gd")
 const Hud=preload("hud.gd")
 const Test=preload("validation.gd")
-const RECORD:="user://porto_sole.cfg"
+const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg"]
 const LAPS:=3
 enum { INTRO, COUNT, RACING, PAUSE, FINISHED }
 var mode:=INTRO
 var prior_mode:=INTRO
-var track:=Track.new()
-var driver:=Driver.new(track)
-var world:=Structure.new()
-var assembly:=Structure.Assembly.new()
-var road:=Circuit.new()
-var coast:=Coast.new()
-var player:=Coupe.new()
-var freight:=Freight.new()
+var level:=-1
+var track:Track
+var driver:Driver
+var world:=preload("race_world.gd").new()
+var inspection:=false
+var close_up:=false
+var assembly:Structure.Assembly
+var location:Node3D
+var roost:Roost
+var player:Coupe
+var freight:Freight
 var sound:=Sound.new()
-var rivals:=Rivals.new()
+var rivals:Rivals
 var hud:=Hud.new()
 var camera:=Camera3D.new()
 var view:=0
@@ -50,6 +55,7 @@ var last_stamp:=-1
 var bank:=0.
 var resets:=0
 var muted:=false
+var telemetry:=false
 var scripted:=false
 var test_live:=false
 var ready_ok:=false
@@ -70,32 +76,71 @@ func _ready() -> void:
 		push_error("SomeCar requires a GPU with compute support.")
 		get_tree().quit(1)
 		return
-	for node in [world,road,coast,freight,player,rivals,sound,camera]: add_child(node)
+	for node in [world,sound,camera]: add_child(node)
 	light_scene()
-	road.build(track)
-	coast.build(track)
-	player.build(Color("#fc361b"),27)
-	rivals.build(track)
 	sound.build(scripted)
-	assembly.set_compound(driver.setup())
-	freight.build(track,assembly)
-	freight.hit.connect(hit_cargo)
-	rivals.bumped.connect(bump)
 	var layer:=CanvasLayer.new()
 	add_child(layer)
 	layer.add_child(hud)
-	hud.build(self)
 	world.state_updated.connect(receive)
-	if not scripted:
-		var file:=ConfigFile.new()
-		if file.load(RECORD)==OK: best=file.get_value("race","best",0.)
-	reset_session(false)
-	ready_ok=world.operational
-	print("Porto Sole length=",track.length_m," breakables=",freight.count," rigid cells=",assembly.bodies.size()/24)
+	select_level(0)
 	if ready_ok and scripted:
 		var test:=Test.new()
 		add_child(test)
 		test.run.call_deferred(self,args)
+
+func select_level(index:int) -> void:
+	if mode!=INTRO or level==index: return
+	ready_ok=false
+	world.shutdown()
+	var assist:=driver.assists if driver else true
+	if location: location.free()
+	level=index
+	location=Node3D.new()
+	add_child(location)
+	track=Track.new(level==1)
+	driver=Driver.new(track)
+	driver.assists=assist
+	assembly=Structure.Assembly.new()
+	player=Coupe.new()
+	freight=Freight.new()
+	rivals=Rivals.new()
+	for node in [freight,player,rivals]: location.add_child(node)
+	if track.offroad:
+		var terrain:=track.field
+		if not assembly.set_terrain(terrain.origin,terrain.pitch,terrain.size,terrain.cells,true):
+			push_error("Invalid terrain")
+			get_tree().quit(1)
+			return
+		var desert:=Desert.new()
+		location.add_child(desert)
+		desert.build(track)
+		roost=Roost.new()
+		location.add_child(roost)
+		roost.build(track)
+	else:
+		roost=null
+		var road:=Circuit.new()
+		var coast:=Coast.new()
+		location.add_child(road)
+		location.add_child(coast)
+		road.build(track)
+		coast.build(track)
+	player.build(Color("#fc361b"),27)
+	player.set_offroad(track.offroad)
+	rivals.build(track)
+	freight.build(track,assembly)
+	freight.hit.connect(hit_cargo)
+	rivals.bumped.connect(bump)
+	world.load_track(track,camera)
+	hud.build(self)
+	best=0.
+	if not scripted:
+		var file:=ConfigFile.new()
+		if file.load(RECORD[level])==OK: best=file.get_value("race","best",0.)
+	reset_session(false)
+	ready_ok=world.operational
+	print("Circuit ",level+1," length=",track.length_m," breakables=",freight.count," rigid cells=",assembly.bodies.size()/24)
 
 func light_scene() -> void:
 	var sky:=ProceduralSkyMaterial.new()
@@ -144,11 +189,16 @@ func light_scene() -> void:
 	tire_marks.mesh=trail_mesh
 
 func reset_session(start:bool) -> void:
+	inspection=false
+	close_up=false
 	mode=COUNT if start else INTRO
 	driver.nitro=.6
 	driver.boundary_hits=0
-	assembly.set_compound(driver.setup())
-	if not world.initialize(assembly):
+	if not assembly.set_compound(driver.setup()):
+		push_error("Car specification rejected")
+		get_tree().quit(1)
+		return
+	if not (world.operational and world.tick==0) and not world.initialize(assembly):
 		push_error(world.last_error)
 		get_tree().quit(1)
 		return
@@ -173,6 +223,8 @@ func reset_session(start:bool) -> void:
 	trail_mesh.clear_surfaces()
 	trails.clear()
 	previous_wheels.clear()
+	if roost: roost.reset()
+	sound.terrain(0.,0.,0.)
 	rivals.reset()
 	freight.reset()
 	freight.present(assembly.bodies,PackedFloat32Array())
@@ -186,25 +238,16 @@ func reset_session(start:bool) -> void:
 func recover() -> void:
 	# Retain body IDs, broken joints and permanent set when recovering a car.
 	if mode!=RACING: return
-	var d:=world.debug_snapshot(true)
-	var initial_bodies:=assembly.bodies
-	var initial_links:=assembly.links
-	var initial_rules:=assembly.constitutive
-	assembly.bodies=d.bodies
-	assembly.links=d.links
-	assembly.constitutive=d.plasticity
 	var parked:=clampf(driver.lane.y,-2.6,2.6)
 	if absf(parked)<1.9: parked=-2.35
-	assembly.set_compound(driver.setup(driver.lane.x,parked))
-	var ok:=world.initialize(assembly)
-	assembly.bodies=initial_bodies
-	assembly.links=initial_links
-	assembly.constitutive=initial_rules
-	if not ok:
-		push_error(world.last_error)
+	driver.setup(driver.lane.x,parked)
+	var restored:=world.place(driver.pose*driver.COM,driver.pose.basis.get_rotation_quaternion())
+	if restored.is_empty():
+		push_error("Failed to place compound")
 		get_tree().quit(1)
 		return
-	last_stamp=0
+	driver.read(restored.rig)
+	last_stamp=restored.tick
 	bank=0.
 	wrong=0.
 	jam=0.
@@ -212,7 +255,7 @@ func recover() -> void:
 	camera_seed=true
 	previous_wheels.clear()
 	notice=1.3
-	hint="已复位   /   赛道破坏保留"
+	hint="已复位   /   车损和赛道破坏保留"
 	resets+=1
 	show_player()
 
@@ -229,8 +272,17 @@ func bump(amount:float) -> void:
 func receive(data:Dictionary) -> void:
 	if data.tick<=last_stamp or mode!=RACING: return
 	last_stamp=data.tick
+	world.contacts(data)
 	var current:=driver.lane.x
+	var previous:=driver.rig
 	driver.read(data.rig)
+	for i in 8:
+		var k:=Driver.Rig.PART+i*16+3
+		if previous[k]<=0. and data.rig[k]>0.:
+			sound.tear(.85)
+			shake=maxf(shake,.052)
+			notice=1.45
+			hint=Driver.NAMES[i]+"脱落"
 	var broken:=freight.smashed
 	freight.present(data.bodies,data.spalls)
 	if freight.smashed>broken:
@@ -243,8 +295,9 @@ func receive(data:Dictionary) -> void:
 
 func show_player() -> void:
 	player.transform=driver.pose
-	player.visible=view!=2 or mode==INTRO
+	player.visible=view!=2 or mode==INTRO or inspection or close_up
 	player.animate(driver.spin,driver.steer,driver.braking,driver.boosting,driver.crush)
+	player.apply_damage(driver.rig)
 
 func lap_time() -> float:
 	return elapsed-lap_start
@@ -267,7 +320,7 @@ func score() -> void:
 		if not testing:
 			var file:=ConfigFile.new()
 			file.set_value("race","best",best)
-			file.save(RECORD)
+			file.save(RECORD[level])
 	if scripted: print("Lap ",lap," time=",time," rank=",place," destroyed=",freight.smashed," resets=",resets)
 	if lap==LAPS:
 		mode=FINISHED
@@ -281,10 +334,26 @@ func score() -> void:
 		popup_time=2.2
 
 func handle(key:int) -> void:
-	if key==KEY_M:
+	if mode==INTRO and key in [KEY_1,KEY_2,KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
+		select_level(0 if key==KEY_1 else (1 if key==KEY_2 else 1-level))
+	elif key==KEY_F3:
+		telemetry=not telemetry
+	elif key==KEY_M:
 		muted=not muted
 		sound.set_muted(muted)
+	elif key==KEY_B and mode==RACING:
+		close_up=not close_up
+		inspection=false
+		camera_seed=true
+		show_player()
+	elif key==KEY_V and mode==RACING:
+		close_up=false
+		inspection=not inspection
+		camera_seed=true
+		show_player()
 	elif key==KEY_C:
+		close_up=false
+		inspection=false
 		view=(view+1)%3
 		camera_seed=true
 		show_player()
@@ -313,7 +382,11 @@ func _unhandled_input(event:InputEvent) -> void:
 	if scripted and not test_live: return
 	if event is InputEventKey and event.pressed and not event.echo: handle(event.physical_keycode)
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
-		if mode in [INTRO,FINISHED]: handle(KEY_ENTER)
+		if mode==INTRO:
+			var button:=hud.option_at(event.position)
+			if button==2: handle(KEY_ENTER)
+			elif button>=0: select_level(button)
+		elif mode==FINISHED: handle(KEY_ENTER)
 		elif mode==PAUSE: handle(KEY_ESCAPE)
 
 func key_down(a:Key,b:Key) -> float:
@@ -354,6 +427,23 @@ func follow(dt:float) -> void:
 				eye=p+f*.27+Vector3.UP*1.23
 				aim=p+f*14.+Vector3.UP*.86
 				camera.fov=65.+u*5.
+		if inspection:
+			eye=p+cam_dir*6.5+side*2.8+Vector3.UP*1.7
+			aim=p+Vector3.UP*.63
+			camera.fov=36.
+		if track.field:
+			var slope:=clampf(driver.pose.basis.x.y,-.17,.17)
+			var ground_eye:=track.field.sample(eye.x,eye.z).x
+			aim.y+=slope*(0. if inspection else (14. if view==2 else 5.))
+			if view!=2:
+				eye.y=maxf(ground_eye+1.32,eye.y+(4. if inspection else -3.5)*slope)
+		if close_up:
+			var outside:float=-1. if driver.lane.y>2.5 else 1.
+			eye=p-cam_dir*4.64+side*outside*4.42+Vector3.UP*1.28
+			aim=p+cam_dir*.43+Vector3.UP*.54
+			if track.field:
+				eye.y=maxf(eye.y,track.field.sample(eye.x,eye.z).x+.68)
+			camera.fov=36.
 		if view!=2 and driver.lane.z>4.:
 			var edge:=track.closest(eye)
 			if edge.z>7.4: eye.y+=minf(2.8,(edge.z-7.4)*.96)
@@ -397,11 +487,11 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 			sound.beep(true)
 		elif ceili(countdown)!=prior: sound.beep(false)
 	elif mode==RACING:
-		bank+=dt*Structure.HZ
+		bank+=dt*world.hz
 		var steps:=floori(bank)
 		if steps>0:
 			bank-=steps
-			var h:=float(steps)/Structure.HZ
+			var h:=float(steps)/world.hz
 			elapsed+=h
 			popup_time-=h
 			notice-=h
@@ -412,13 +502,18 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 				last_rail=driver.boundary_hits
 				bump(.82)
 			var sync:=scripted and not test_live
-			world.step(steps,not sync,driver.controls,driver.force,driver.torque)
+			world.nearby(driver.pose.origin,driver.velocity,h)
+			world.step(steps,not sync,driver.controls,driver.force,driver.torque,driver.strikes)
 			if sync: receive(world.debug_snapshot())
 			var road_dir:=track.tangent(driver.lane.x)
 			wrong=wrong+h if road_dir.dot(driver.velocity)<-1. else 0.
 			jam=jam+h if driver.pose.basis.y.y<.32 or driver.lane.z>10. else 0.
 			if jam>.72: recover()
-			rub_trail()
+			if roost:
+				roost.update(h,driver,driver.rig,world.delta)
+				sound.terrain(minf(driver.sink*25.,1.),driver.wet,driver.shear)
+			else:
+				rub_trail()
 	follow(dt)
 	sound.update(dt,driver.rpm,driver.throttle if mode==RACING else 0.,driver.skid if mode==RACING else 0.,
 		driver.boosting and mode==RACING,driver.speed if mode==RACING else 0.)

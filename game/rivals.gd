@@ -21,6 +21,7 @@ var _slide := PackedFloat32Array([0.,0.,0.])
 var _distance := PackedFloat32Array([0.,0.,0.])
 var _cooldown := PackedFloat32Array([0.,0.,0.])
 var _dent := PackedFloat32Array([0.,0.,0.])
+var _wear := PackedFloat32Array([0.,0.,0.])
 var _braking := [false,false,false]
 
 func build(track) -> void:
@@ -42,14 +43,18 @@ func reset() -> void:
 		_distance[i] = 0.
 		_cooldown[i] = 0.
 		_dent[i] = 0.
+		_wear[i] = 0.
+		_cars[i].set_offroad(_track.offroad)
 		_braking[i] = false
 		_present(i)
 
 func _present(i: int) -> void:
 	var s := progress[i]
 	var yaw := -atan2(_slide[i],maxf(8.,_speed[i]))
-	var basis: Basis = _track.basis(s).rotated(Vector3.UP,yaw)
-	_cars[i].transform = Transform3D(basis,_track.point(s,_lane[i]))
+	var basis: Basis = _track.surface_basis(s,_lane[i])
+	var origin: Vector3 = _track.point(s,_lane[i])
+	if _track.offroad: origin.y += .115
+	_cars[i].transform = Transform3D(basis*Basis(Vector3.UP,yaw),origin)
 	var steer := atan(2.64*_track.turn(s+1.5,4.))+yaw
 	_cars[i].animate(_distance[i],steer,_braking[i],false,_dent[i])
 
@@ -63,13 +68,26 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 	var s := progress[i]
 	var side: float = SIDE[i]
 	var curve: float = _track.turn(s+7.)
-	var limit: float = TOP[i]
+	var top: float = TOP[i]*(1.-.065*_wear[i])
+	var limit := top
+	var traction := 1.
 	# Brake before reaching a tight turn. Rate is lower on the outside
 	# of a bend, because more metres are travelled per centreline metre.
 	for d in range(0,50,7):
 		var k := absf(_track.turn(s+d,6.))
-		var corner := maxf(13.-.5*i,sqrt((11.9-1.45*i)/maxf(.001,k)))
-		limit = minf(limit,sqrt(corner*corner+maxf(0.,d-4.)*26.))
+		var grip := 1.
+		var local_limit := top
+		if _track.offroad:
+			# Read the actual rut under this lane, including upcoming fords.
+			var p: Vector3 = _track.flat_point(s+d,_lane[i])
+			var ground: Vector4 = _track.field.sample(p.x,p.z)
+			var wet := smoothstep(.015,.23,ground.z)
+			grip = clampf(ground.w*(1.-.23*wet-.12*ground.y),.5,1.)
+			local_limit *= .91-.29*ground.y-.54*wet
+			if d==0: traction = grip*.84
+		var corner := maxf((13.-.5*i)*sqrt(grip),sqrt((11.9-1.45*i)*grip/maxf(.001,k)))
+		var safe := minf(local_limit,corner)
+		limit = minf(limit,sqrt(safe*safe+maxf(0.,d-4.)*26.*minf(traction,grip)))
 	var target := clampf(2.81+.18*sin(.065*s+2.12*i)-side*curve*10.,2.31,3.43)
 	var gap: float = _track.gap(road_s,s)
 	var across: float = player.lane.y*side
@@ -84,9 +102,23 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 		var ahead: float = _track.gap(progress[j],s)
 		limit = _follow(limit,ahead*scale,_lane[i]-_lane[j],_speed[j])
 	_braking[i] = _speed[i] > limit+.65
-	_speed[i] = move_toward(_speed[i],limit,(15. if _speed[i]>limit else ACCEL[i])*dt)
+	var drive: float = ACCEL[i]*(1.-.10*_wear[i])
+	_speed[i] = move_toward(_speed[i],limit,(15. if _speed[i]>limit else drive)*traction*dt)
 	var aim := clampf(3.6*(side*target-_lane[i]),-2.3,2.3)*smoothstep(1.,7.,_speed[i])
-	_slide[i] = move_toward(_slide[i],aim,9.*dt)
+	_slide[i] = move_toward(_slide[i],aim,9.*traction*dt)
+
+# Use the centre of the overlapping edge on the struck side. The normal
+# points towards the driver, so its opposite selects the loaded panel.
+func _strike_point(driver: Transform3D, rival: Transform3D, normal: Vector3) -> Vector3:
+	var other := driver.affine_inverse()*rival
+	var towards := driver.basis.transposed()*(-normal)
+	var span := other.basis.x.abs()*2.22+other.basis.z.abs()*1.01
+	var low := (other.origin-span).max(Vector3(-2.22,0.,-1.01))
+	var high := (other.origin+span).min(Vector3(2.22,0.,1.01))
+	var mid := (low+high)*.5
+	if absf(towards.x)>=absf(towards.z):
+		return Vector3(2.12*signf(towards.x),.5,clampf(mid.z,-.9,.9))
+	return Vector3(clampf(mid.x,-2.12,2.12),.5,.9*signf(towards.z))
 
 func _contact(i: int, dt: float, player) -> void:
 	const Contact = preload("res://addons/somevoxel/gpu/resident/planar_contact.gd")
@@ -101,6 +133,7 @@ func _contact(i: int, dt: float, player) -> void:
 	if not contact: return
 	player.force += contact.force
 	player.torque += contact.torque
+	player.strike(_strike_point(driver,rival,contact.normal),contact)
 	var accel: Vector3 = contact.reaction()/player.KG
 	_speed[i] = clampf(_speed[i]+accel.dot(basis.x)*dt,0.,TOP[i]+6.)
 	_slide[i] = clampf(_slide[i]+accel.dot(basis.z)*dt,-3.7,3.7)
@@ -111,7 +144,9 @@ func _contact(i: int, dt: float, player) -> void:
 	if closing > 1.1 and _cooldown[i] <= 0.:
 		var weight := clampf(.075+closing*.054,0.,1.)
 		_cooldown[i] = .32
-		if n.dot(basis.x) > .65: _dent[i] = minf(.22,_dent[i]+.08*weight)
+		var frontal := smoothstep(.16,.88,n.dot(rival.basis.x))
+		_dent[i] = minf(.34,_dent[i]+.139*weight*frontal)
+		_wear[i] = minf(1.,_wear[i]+.24*weight)
 		bumped.emit(weight)
 
 func advance(dt: float, elapsed: float, player, travel: float) -> void:

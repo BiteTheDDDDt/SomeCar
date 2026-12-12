@@ -12,11 +12,23 @@ var heavy:=SystemFont.new()
 var plain:=SystemFont.new()
 var digital:=SystemFont.new()
 var map_points:=PackedVector2Array()
+var outlines:Array[PackedVector2Array]=[]
 var race
 var track
 var car
 
 func build(game) -> void:
+	map_points.clear()
+	if outlines.is_empty():
+		for knots:Array in [game.Track.KNOTS,game.Track.DUNES]:
+			var curve:=Curve2D.new()
+			for j in knots.size()+1:
+				var i:=j%knots.size()
+				var p:Vector3=knots[i]
+				var tangent:Vector3=(knots[(i+1)%knots.size()]-knots[i-1])*.048
+				var arm:=Vector2(tangent.x,tangent.z)
+				curve.add_point(Vector2(p.x,p.z)*.283,-arm,arm)
+			outlines.append(curve.tessellate())
 	race=game
 	car=game.driver
 	track=game.track
@@ -94,6 +106,22 @@ func instruments() -> void:
 	words(1266,609,"%02d  /  %02d"%[race.freight.smashed,race.freight.count],20,MILK,digital)
 	words(1366,607,"件",15,LIGHT)
 
+	banner(1129,537,275,39,DARK,.18)
+	words(1149,563,"车身",16,LIGHT)
+	words(1193,564,"%d%%"%roundi(car.integrity*100.),20,MILK,digital)
+	for i in 8:
+		var wear:float=car.rig[car.Rig.DAMAGE+4*i]
+		var tint:=LIME.lerp(Color("#ff9b26"),wear).lerp(FIRE,smoothstep(.48,1.,wear))
+		banner(1252+i*16.,549.,15.,14.,tint if wear<1. else FAINT)
+	if track.offroad:
+		banner(1140,494,264,37,DARK2,.18)
+		var tag:="涉水   %d cm"%roundi(car.wet*100.) if car.wet>.015 else "陷砂   %d mm"%roundi(car.sink*1000.)
+		words(1163,519,tag,17,ICE if car.wet>.015 else MILK)
+		for i in 4:
+			var pressure:float=car.rig[car.Rig.PATCH+i*4]
+			var h:=clampf(pressure/300.,1.,23.)
+			banner(1312+i*17.,523.-h,13.,h,ICE if pressure>90. else FIRE,.12)
+
 func race_bar() -> void:
 	banner(34,32,166,77,DARK)
 	banner(34,32,24,77,FIRE)
@@ -105,8 +133,8 @@ func race_bar() -> void:
 	words(267,78,"/  3",23,MILK,digital)
 	words(268,100,"圈数",14,LIGHT)
 	banner(34,117,236,38,DARK2)
-	words(53,143,"PORTO  SOLE",16,MILK,heavy)
-	words(190,143,"日湾环线",14,LIME)
+	words(53,143,"OASIS RALLY" if track.offroad else "PORTO  SOLE",16,MILK,heavy)
+	words(190,143,"赤沙峡谷" if track.offroad else "日湾环线",14,LIME)
 	banner(1135,32,270,77,DARK,.18)
 	words(1164,67,"本圈",16,LIGHT)
 	words(1230,70,timer(race.lap_time()),32,MILK,digital)
@@ -132,24 +160,43 @@ func race_bar() -> void:
 		words(720,205,race.hint,19,MILK,plain,true)
 
 func controls() -> void:
-	banner(252,749,936,41,DARK2,.25)
-	words(720,776,"W  加速      S  刹车 / 倒车      A D  转向      空格  手刹      Shift  氮气      R  复位      C  镜头      Esc  暂停",17,MILK,plain,true)
+	banner(114,749,1212,41,DARK2,.25)
+	words(720,776,"W  加速      S  刹车 / 倒车      A D  转向      空格  手刹      Shift  氮气      R  复位      C  镜头     V  车头     B  侧拍     F3  物理     Esc  暂停",17,MILK,plain,true)
+
+func option_at(p:Vector2) -> int:
+	for i in 2:
+		if Rect2(46.,235.+119.*i,439.,106.).has_point(p): return i
+	return 2 if Rect2(47.,527.,430.,66.).has_point(p) else -1
 
 func start() -> void:
-	banner(-120,45,410,52,DARK)
-	logo(43,58)
-	banner(-100,109,381,41,FIRE)
-	words(45,136,"01    /    COASTAL  GP",18,MILK,heavy)
-	banner(-130,175,592,191,DARK,.18)
-	words(42,222,"P O R T O     S O L E",24,LIME,heavy)
-	words(40,297,"日湾环线",65,MILK,heavy)
-	words(46,339,"3 圈     /     4 辆赛车     /     %.2f km"%(track.length_m*3./1000.),20,LIGHT)
-	banner(38,384,355,65,LIME)
-	words(68,426,"ENTER",24,DARK,heavy)
-	words(200,427,"开始比赛",26,DARK,heavy)
-	words(338,427,"›",34,DARK,heavy)
-	banner(37,462,347,39,DARK2)
-	words(60,488,"撞碎沿途障碍，为氮气充能",18,MILK)
+	for i in 150:
+		var alpha:=.94*(1.-smoothstep(14.,149.,float(i)))
+		draw_rect(Rect2(5.*i,0.,5.,810.),Color(.016,.05,.095,alpha))
+	banner(-65,47,325,51,DARK)
+	logo(48,60)
+	words(48,151,"S E L E C T    C I R C U I T",16,LIME,heavy)
+	words(46,209,"选择赛道",45,MILK,heavy)
+	words(342,206,"A  /  D    切换",17,MILK)
+	for i in 2:
+		var y:=235.+119.*i
+		var chosen:bool=i==race.level
+		var ink:=DARK if chosen else MILK
+		var accent:=FIRE if i else ICE
+		banner(42,y,451,106,MILK if chosen else DARK,.13)
+		banner(42,y,23,106,accent,.13)
+		words(78,y+48,"0%d"%(i+1),28,FIRE if chosen else LIGHT,heavy)
+		words(134,y+48,"赤沙峡谷" if i else "日湾环线",29,ink,heavy)
+		words(80,y+81,"OASIS RALLY     /     砂坡 · 涉水" if i else "PORTO SOLE     /     滨海公路",16,ink)
+		var line:=outlines[i].duplicate()
+		for k in line.size(): line[k]+=Vector2(402,y+27.)
+		draw_polyline(line,ink,3.,true)
+		draw_circle(line[0],5.5,accent,true,-1.,true)
+	words(57,500,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(track.length_m*3./1000.),19,MILK)
+	banner(44,527,441,66,LIME)
+	words(73,569,"ENTER",23,DARK,heavy)
+	words(222,570,"开始比赛",26,DARK,heavy)
+	words(430,570,"›",34,DARK,heavy)
+	words(56,636,"撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
 	if race.best>0.:
 		banner(1120,39,278,49,DARK2)
 		words(1146,71,"个人最快   "+timer(race.best),21,LIME)
@@ -167,12 +214,33 @@ func panel(finished:bool) -> void:
 		words(720,386,"总用时    "+timer(race.elapsed)+"      撞碎    %d 件"%race.freight.smashed,22,LIGHT,plain,true)
 		words(720,427,"最快圈    "+timer(race.best),24,LIME,digital,true)
 	else:
-		words(720,385,"C  镜头      M  声音      F  驾驶辅助 "+("开" if car.assists else "关"),21,LIGHT,plain,true)
-		words(720,425,"Backspace  重新比赛       Q  回到起点",19,LIGHT,plain,true)
+		words(720,385,"C  镜头   V  车头   B  侧拍   M  声音   F  辅助 "+("开" if car.assists else "关"),21,LIGHT,plain,true)
+		words(720,425,"Backspace  重新比赛       Q  选关",19,LIGHT,plain,true)
 	banner(560,471,320,60,LIME)
 	words(720,510,"Enter   再跑一次" if finished else "Esc   继续比赛",25,DARK,heavy,true)
-	if finished: words(720,565,"Q  返回起点",16,LIGHT,plain,true)
+	if finished: words(720,565,"Q  返回选关",16,LIGHT,plain,true)
 	if not finished: controls()
+
+func readings() -> void:
+	var n=race.world
+	var h:=344. if track.offroad else 174.
+	draw_rect(Rect2(37,165,298,h),DARK)
+	draw_rect(Rect2(37,165,298,3),ICE)
+	words(54,196,"SOMEVOXEL   /   GPU",18,ICE,heavy)
+	words(54,226,"车体     720 Hz        %.1f kg"%car.rig[3],17,MILK)
+	words(54,254,"压溃     %d mm     脱落   %d / 8"%[roundi(car.crush*1000.),car.detached],17,LIGHT)
+	words(54,281,"四轮载荷     左前  右前  左后  右后",15,LIME)
+	var loads:=""
+	for i in 4: loads+="   %.1f"%(car.rig[car.Rig.PATCH+4*i]/1000.)
+	words(54,310,"kN    "+loads,17,MILK,digital)
+	if not track.offroad: return
+	draw_line(Vector2(52,325),Vector2(316,325),FAINT)
+	words(54,351,"颗粒     120 Hz     %.1f mm"%(n.Grid.PITCH*1000.),17,ICE)
+	words(54,378,"总数     %d"%n.bed.positions.size(),17,MILK)
+	words(54,489,"活动区     %d 颗"%n.awake,17,ICE)
+	words(54,405,"沙粒接触     %d 次"%n.totals[0],17,LIGHT)
+	words(54,432,"水粒接触     %d 次"%n.totals[1],17,LIGHT)
+	words(54,462,"累计冲量     %.1f N·s"%(n.totals[2]/256.),17,LIME)
 
 func _draw() -> void:
 	if not race: return
@@ -182,6 +250,7 @@ func _draw() -> void:
 	race_bar()
 	mini_map()
 	instruments()
+	if race.telemetry: readings()
 	if race.mode==race.COUNT or (race.mode==race.RACING and race.elapsed<.66):
 		var msg:="GO!" if race.mode==race.RACING else str(maxi(1,ceili(race.countdown)))
 		banner(611,147,218,115,LIME if msg=="GO!" else DARK,.19)

@@ -1,10 +1,17 @@
-# SomeCar · 日湾环线
+# SomeCar
 
-四辆赛车在 839 米的海湾公路上比赛三圈。发车后先穿过计时门，再依次通过两道分段门。每圈回到计时门时记录用时，最快圈保存在本机。提前刹车、选择干净的线路可以保住车速，撞碎木箱、塑料桶、矮砖墙或金属挡牌可以给氮气充能。第二圈要避开上一圈留下的残骸。
+从主菜单任选一条闭环赛道，与三辆电脑车跑三圈。通过起点和两道分段门后返回选关记圈。两条路线分别保存个人最快圈。
+
+| 赛道 | 单圈 | 路况 |
+| --- | --- | --- |
+| 01 日湾环线 · Porto Sole | 839 m | 沥青、海岸弯道、连续街区 |
+| 02 赤沙峡谷 · Oasis Rally | 829 m | 10 处斜切沙堆、3 道横坡、4 道水沟 |
+
+撞碎木箱、塑料桶、矮砖墙或金属挡牌会给氮气充能。车损和残骸保留到比赛结束。过水前对正车头，出沟后再打方向。驶过沙脊时可以从仪表上看到四轮载荷变化。
 
 ## 开始
 
-Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计算着色器的 GPU。按 Enter 发车。
+Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计算着色器的 GPU。用 1 / 2、A / D、方向键或鼠标点选关卡，按 Enter 或点击“开始比赛”发车。
 
 | 按键 | 操作 |
 | --- | --- |
@@ -14,8 +21,10 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 | 空格 | 手刹 |
 | Shift | 加速时消耗氮气 |
 | C | 切换追尾、远景和车内视角 |
+| B / V | 切换近距离侧拍或车头视角，再按一次返回 |
+| F3 | 显示车体质量、永久压溃量、四轮载荷和粒子接触数据 |
 | F | 切换驾驶辅助，默认开启弯前减速和轻微回正 |
-| R | 车辆复位，保留场上破坏 |
+| R | 车辆复位，保留车损、障碍物破坏和砂水粒子分布 |
 | M | 静音或恢复 |
 | Esc / P | 暂停、继续 |
 | Backspace | 重新发车 |
@@ -23,13 +32,24 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 ## 工程和物理
 
-这是一个独立的 Godot 4.7.2 工程，唯一的物理依赖是通过 Git 子模块固定的 [SomeVoxel](https://github.com/BiteTheDDDDt/SomeVoxel)。`somevoxel/godot/install-resident.ps1` 从结构模块入口解析资源依赖，生成本地插件。生成的插件和构建产物都不进入版本库。
+这是一个独立的 Godot 4.7.2 工程，唯一的物理依赖是通过 Git 子模块固定的 [SomeVoxel](https://github.com/BiteTheDDDDt/SomeVoxel)。`somevoxel/godot/install-resident.ps1` 从 World 模块入口解析资源依赖，生成本地插件。生成的插件和构建产物都不进入版本库。
 
 - `game/track.gd` 管理闭环曲线、切线和里程。`game/race.gd` 管理发车、计时、排名、复位和镜头。
-- `game/driver.gd` 定义赛车轮廓、四个车轮、面板材料、驾驶辅助和输入。`art/freight.gd` 定义 78 个可破坏物，共 713 个结构单元。渲染按求解结果更新，连接真正断裂后才计入破坏数。
+- `game/driver.gd` 定义赛车轮廓、四个车轮、面板材料、驾驶辅助和输入。`art/freight.gd` 定义 78 个可破坏物，共 874 个结构单元。渲染按求解结果更新，连接真正断裂后才计入破坏数。
 - 引擎在 GPU 上按 720 Hz 固定步长推进玩家车辆、悬挂、接触、永久变形、断裂和碎片。实玩异步读取物理结果。快速转向、部分碎片的位置和赛果可随输入时机变化。
 - 三辆电脑车使用沿赛道选线、按弯道限速和避让的简化模型。引擎的 CPU 平面接触接口计算玩家与护栏、对手的接触力和力矩，传给 GPU 积分。电脑车本身不参与整套体素破坏求解。车内视角为无遮挡的驾驶视角。
 - `art/` 的车体、赛道、建筑和植被均由代码建模。`game/motor_audio.gd` 合成引擎、轮胎、破坏和发车音效。
+
+### 车损和颗粒
+
+玩家车前端有 7 × 3 个塑性变形节点。左右前包围、引擎盖、两扇车门、左右后包围和尾翼独立累计局部撞击功。固定点达到极限后，求解器从车体扣除相应质量，施加反冲，分别推进零件的平移和旋转。变形、掉漆和玻璃裂纹由材质读取物理状态后显示。前部伤损影响转向和动力，车门与尾翼破损增加阻力。车体的主要碰撞体仍是截面挤出形状，脱落件用包围盒碰撞。
+
+越野关运行 SomeVoxel 的 `Solver` 和 `GridExchange`。每个 120 Hz 的材料步内，底盘、滚动支撑、脱落件和刚性障碍物与沙粒、水粒在 GPU 上交换冲量。随后引擎执行 6 个 720 Hz 刚体子步。地面高度、抓地和软基层下陷来自连续地形采样。车辙贴图、薄尘与雾气是游戏层表现，出水颗粒由引擎直接绘制。
+
+- `game/race_grid.gd` 在 8 片沙垄和 4 道水沟中铺设 25 mm 网格，初始化 1,440,000 颗沙粒和 6,520,202 颗水粒。各区之间有封闭边界，坡体基层和场外水塘使用固定几何。颗粒代表材料体积，填充率用于估算质量。水流采用格点近似。
+- `game/race_world.gd` 负责切换引擎入口。公路使用独立结构求解器，越野使用含结构的材料世界。F3 的累计接触次数和冲量绝对值来自主车体在 GPU 上与颗粒的实际交换。同一个粒子可以多次参与接触。复位只移动主车并清除车速，保留场上材料分布、速度和计数。
+- 每个活动区宽 20.8 m。按玩家位置与前方 0.36 秒的预测路段，激活中心距离在 20 m 内的区域。离开后继续计算 0.68 秒。其余区域保留显存中的状态，照常绘制。刚体和结构破坏持续推进。
+- 三辆对手沿路线行驶并读取坡度、砂质和涉水情况，使用简化的车损和路况模型。它们不直接排开粒子，也没有玩家车的八件独立脱落求解。
 
 ## 从源码构建
 
@@ -37,11 +57,11 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 ```powershell
 git submodule update --init --recursive
-./somevoxel/godot/install-resident.ps1 -Module Structure -Destination addons/somevoxel/gpu/resident
+./somevoxel/godot/install-resident.ps1 -Module World -Destination addons/somevoxel/gpu/resident
 ./build-windows.ps1 -Godot 'C:/Godot/Godot_v4.7.2-stable_win64.exe' -Template 'C:/Godot/templates/windows_release_x86_64.exe'
 ```
 
-`build-windows.ps1` 接受 Godot 可执行文件及匹配的 Windows 导出模板路径。本工作区可直接使用默认路径。脚本从空目录重新安装模块，校验着色器导入，导出单文件 EXE，在独立桌面中完成三圈比赛，再校验 ZIP 的 SHA-256。测试过程中不会移动系统鼠标。日志及截图在 `build/verify` 下。
+`build-windows.ps1` 接受 Godot 可执行文件及匹配的 Windows 导出模板路径。本工作区可直接使用默认路径。脚本从空目录重新安装模块，校验着色器导入，导出单文件 EXE，在独立桌面中将两条赛道分别跑完三圈，再校验 ZIP 的 SHA-256。测试过程中不会移动系统鼠标。日志及截图在 `build/verify` 下。
 
 ## 回归与录像
 
@@ -50,7 +70,7 @@ git submodule update --init --recursive
 ```powershell
 ./build/windows/SomeCar.exe -- --race-test --captures=C:/Temp/race
 ./build/windows/SomeCar.exe -- --race-test --live --captures=C:/Temp/input
-./build/windows/SomeCar.exe -- --race-test --film --captures=C:/Temp/movie
+./build/windows/SomeCar.exe -- --race-test --desert --film --captures=C:/Temp/movie
 ```
 
-完整比赛验证三圈、有效赛果、沿途碰撞、氮气、暂停和重开。`--live` 通过 Godot 的输入事件走实时键盘与异步回读路径，验证变线、复位和残骸保留。`--film` 录制倒计时与开局 16 秒。
+加上 `--desert` 选择第二关。`--desert --quick` 检查开局的接触、休眠与复位。另加 `--all-regions` 可以对比全量计算时的帧耗时。完整比赛验证三圈、有效赛果、沿途碰撞、零件脱落后的质量守恒、砂水双向作用、氮气、暂停和重开。`--live` 通过 Godot 的输入事件走实时键盘与异步回读路径，验证变线、复位和残骸保留。`--film` 录制倒计时与开局 16 秒。

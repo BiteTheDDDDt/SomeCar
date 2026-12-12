@@ -44,6 +44,7 @@ void vertex() {
     if (kind==1) units=vec3(1.,3.,1.);
     if (kind==2) units=vec3(1.,3.,5.);
     if (kind==3) units=vec3(1.,3.,4.);
+    if ((code & 16)!=0) units*=2.;
     vec3 p=INSTANCE_CUSTOM.xyz+v;
     vec3 f=p/units;
     float outer=step(.499,dot(f-.5,n));
@@ -164,23 +165,33 @@ var _pieces:MultiMesh
 var _chips:MultiMesh
 var _materials:Array[Spec]=[]
 
-func _add(track,assembly:Solid,s:float,offset:float,kind:int) -> void:
+func _add(track,assembly:Solid,s:float,offset:float,kind:int,fine:=false) -> void:
 	var base:Vector3=track.point(s,offset)
-	base.y=0.
 	var heading:Vector3=track.tangent(s)
 	var swapped:=absf(heading.z)>absf(heading.x)
 	var dims:Vector3i=SHAPES[kind]
 	var pitch:float=SIZE[kind]
+	var material:Spec=_materials[kind]
+	if fine:
+		dims*=2
+		pitch*=.5
+		material=Spec.new(KG[kind]/pow(SIZE[kind],3.),.86,
+			Vector4(.025,.044,.17,.08),1.,0.,.59,true)
 	var size:=Vector3i(dims.z,dims.y,dims.x) if swapped else dims
+	if track.field:
+		# Seat each rigid assembly on the uphill edge of its footprint.
+		for dx:float in [-.5,.5]:
+			for dz:float in [-.5,.5]:
+				base.y=maxf(base.y,track.field.sample(base.x+dx*pitch*size.x,base.z+dz*pitch*size.z).x)
 	var origin:=base-Vector3(size.x,0.,size.z)*(.5*pitch)
-	var code:=kind+(4 if swapped else 0)+(8 if offset>0. else 0)
+	var code:=kind+(4 if swapped else 0)+(8 if offset>0. else 0)+(16 if fine else 0)
 	var sites:={}
 	var marks:=PackedColorArray()
 	for y in dims.y:
 		for z in dims.z:
 			for x in dims.x:
 				var at:=Vector3i(z,y,x) if swapped else Vector3i(x,y,z)
-				sites[at]=_materials[kind]
+				sites[at]=material
 				marks.append(Color(x+.5,y+.5,z+.5,float(code)))
 	var start:=assembly.add_lattice(origin,pitch,sites)
 	if start<0:
@@ -189,7 +200,7 @@ func _add(track,assembly:Solid,s:float,offset:float,kind:int) -> void:
 	# Frangible feet carry the static column weight. All motion after
 	# separation, including ejected chips, belongs to the GPU solver.
 	for i in dims.x*dims.z:
-		if not assembly.bond(start+i,-1,Vector4(.011,.016,.126,.018),false,KG[kind]*dims.y):
+		if not assembly.bond(start+i,-1,Vector4(.011,.016,.126,.018),false,KG[kind]*dims.y/(8. if fine else 1.)):
 			push_error("Invalid foot on breakable item %d"%count)
 	_items.append(Vector3i(start,start+sites.size(),kind))
 	_marks.append_array(marks)
@@ -222,8 +233,8 @@ func build(track,assembly:Solid) -> void:
 	for side:float in [-1.,1.]:
 		for i in START_ROW.size():
 			_add(track,assembly,7.5+7.6*i,side*5.36,START_ROW[i])
-	_add(track,assembly,36.,0.,0)
-	_add(track,assembly,66.,0.,2)
+	_add(track,assembly,36.,0.,0,true)
+	_add(track,assembly,66.,0.,2,true)
 	var spacing:float=(track.length_m-126.)/23.
 	for i in 24:
 		var s:=98.+i*spacing
