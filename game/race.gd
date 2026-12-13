@@ -195,7 +195,7 @@ func load_race() -> void:
 	rivals.set_centres(freight.centres)
 	freight.hit.connect(hit_cargo)
 	rivals.bumped.connect(bump)
-	world.load_track(track,camera,data[1])
+	world.load_track(camera,data[1])
 	_loaded=level
 	hud.bind_course()
 	begin_race()

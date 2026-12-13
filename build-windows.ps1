@@ -80,7 +80,8 @@ try {
     $preset = $preset -replace '(?m)^custom_template/release=.*\r?\n',''
     $preset = $preset.Replace($section, $section + [Environment]::NewLine + 'custom_template/release="' + $release + '"')
     [IO.File]::WriteAllText($presetPath, $preset)
-    & (Join-Path $voxel 'godot/install-resident.ps1') -Module World -Destination (Join-Path $project 'addons/somevoxel/gpu/resident')
+    & (Join-Path $voxel 'godot/install-resident.ps1') -Module Regions -Destination (Join-Path $project 'addons/somevoxel/gpu/resident')
+    & (Join-Path $PSScriptRoot 'tests/verify-boundary.ps1') -Project $project
 
     $headless = @('--headless', '--path', $project)
     Invoke-BuildStage 'import' $engine ($headless + @('--editor','--import')) -RetryImport

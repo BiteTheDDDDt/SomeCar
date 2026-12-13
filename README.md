@@ -42,13 +42,26 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 ## 工程和物理
 
-这是一个独立的 Godot 4.7.2 工程，唯一的物理依赖是通过 Git 子模块固定的 [SomeVoxel](https://github.com/BiteTheDDDDt/SomeVoxel)。`somevoxel/godot/install-resident.ps1` 从 World 模块入口解析资源依赖，生成本地插件。生成的插件和构建产物都不进入版本库。
+这是一个独立的 Godot 4.7.2 工程，唯一的物理依赖是通过 Git 子模块固定的 [SomeVoxel](https://github.com/BiteTheDDDDt/SomeVoxel)。`somevoxel/godot/install-resident.ps1` 从 Regions 入口递归解析脚本和着色器依赖，生成本地插件。生成的插件和构建产物都不进入版本库。
 
 - `game/track.gd` 管理闭环曲线、切线和里程。`game/race.gd` 管理发车、计时、排名、复位和镜头。
 - `game/driver.gd` 定义赛车轮廓、四个车轮、面板材料、驾驶辅助和输入。`art/freight.gd` 定义 78 个可破坏物，共 874 个结构单元。渲染按求解结果更新，连接真正断裂后才计入破坏数。
 - 引擎在 GPU 上按 720 Hz 固定步长推进玩家车辆、悬挂、接触、永久变形、断裂和碎片。实玩异步读取物理结果。快速转向、部分碎片的位置和赛果可随输入时机变化。
 - 三辆电脑车使用沿赛道选线、按弯道限速和避让的简化模型。引擎的 CPU 平面接触接口计算玩家与护栏、对手的接触力和力矩，传给 GPU 积分。电脑车本身不参与整套体素破坏求解。车内视角为无遮挡的驾驶视角。
 - `art/` 的车体、赛道、建筑和植被均由代码建模。`game/motor_audio.gd` 合成引擎、轮胎、破坏和发车音效。
+
+### 引擎与游戏的边界
+
+| 职责 | 归属 |
+| --- | --- |
+| 颗粒占格、沙水运动与回收、物体接触和冲量、结构断裂、渲染及状态回读 | SomeVoxel 的 Regions 和 Structure 模块 |
+| 赛道和地表采样输入、沙水的初始布局、瀑布出口和激活范围 | SomeCar 的关卡脚本 |
+| 驾驶输入、漂移辅助、动力参数、护栏与对手接触请求、氮气、损伤规则 | SomeCar 的驾驶与比赛脚本 |
+| 选线和简化的电脑车运动、镜头、计时、声音、美术和录制 | SomeCar |
+
+`game/race_world.gd` 将激活区间、轮胎控制和受力信息传给 `regions.gd`。游戏读取返回的姿态、载荷和破坏状态。复位使用公开的 `place_compound` 接口。完整 World 的角色交互、形态和全局编辑功能没有进入本游戏的插件。
+
+`tests/verify-boundary.ps1` 检查子模块版本、本地插件文件和着色器引用哈希，拒绝多余的引擎文件、游戏资源反向引用、直接访问私有 GPU 工作对象和常见的快照写入。Windows 导出前会对干净的暂存目录执行相同检查。脚本是针对已知违规方式的静态检查，运行时的休眠区隔离和双向作用另由 SomeVoxel 回归测试覆盖。
 
 ### 操控与漂移
 
@@ -64,7 +77,7 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 玩家车前端有 7 × 3 个塑性变形节点。左右前包围、引擎盖、两扇车门、左右后包围和尾翼独立累计局部撞击功。固定点达到极限后，求解器从车体扣除相应质量，施加反冲，分别推进零件的平移和旋转。变形、掉漆和玻璃裂纹由材质读取物理状态后显示。前部伤损影响转向和动力，车门与尾翼破损增加阻力。车体的主要碰撞体仍是截面挤出形状，脱落件用包围盒碰撞。
 
-三关都运行 SomeVoxel 的 `Solver` 和 `GridExchange`。每个 120 Hz 的材料步内，底盘、滚动支撑、脱落件和刚性障碍物与沙粒、水粒在 GPU 上交换冲量。随后引擎执行 6 个 720 Hz 刚体子步。越野关的地面高度、抓地和软基层下陷来自连续地形采样。车辙贴图、薄尘与雾气是游戏层表现，飞沙和水粒由引擎直接绘制。
+三关统一通过 SomeVoxel 的 `Regions` 接口运行。每个 120 Hz 的材料步内，底盘、滚动支撑、脱落件和刚性障碍物与沙粒、水粒在 GPU 上交换冲量。随后引擎执行 6 个 720 Hz 刚体子步。越野关的地面高度、抓地和软基层下陷来自连续地形采样。车辙贴图、薄尘与雾气是游戏层表现，飞沙和水粒由引擎直接绘制。
 
 - `game/coastal_grid.gd` 在公路铺设 148,404 颗沙粒，网格间距 25 mm。最薄处横过行车线，较高的沙脊靠近路肩。
 - `game/race_grid.gd` 在 8 片沙垄和 4 道水沟中铺设 25 mm 网格，初始化 2,760,000 颗沙粒和 7,462,639 颗水粒。坡体基层和场外水塘使用固定几何。
@@ -75,11 +88,12 @@ Windows 版本只需运行 `build/windows/SomeCar.exe`。需要支持 Vulkan 计
 
 ## 从源码构建
 
-在 Windows PowerShell 中执行以下命令，或用 `git clone --recurse-submodules` 获取已初始化子模块的项目。编辑器运行前先安装 World 模块。
+在 Windows PowerShell 中执行以下命令，或用 `git clone --recurse-submodules` 获取已初始化子模块的项目。编辑器运行前请先安装 Regions 模块。从旧版 World 切换时，先把原来生成的 `addons/somevoxel/gpu/resident` 目录移到项目之外，避免残余依赖进入导出包。
 
 ```powershell
 git submodule update --init --recursive
-./somevoxel/godot/install-resident.ps1 -Module World -Destination addons/somevoxel/gpu/resident
+./somevoxel/godot/install-resident.ps1 -Module Regions -Destination addons/somevoxel/gpu/resident
+./tests/verify-boundary.ps1
 ./build-windows.ps1 -Godot 'C:/Godot/Godot_v4.7.2-stable_win64.exe' -Template 'C:/Godot/templates/windows_release_x86_64.exe'
 ```
 
@@ -87,7 +101,19 @@ git submodule update --init --recursive
 
 打包时在独立桌面中检查选关、直道加速、三圈比赛、实时驾驶与漂移，并校验 ZIP 的 SHA-256。测试不会移动系统鼠标。日志及截图在 `build/verify` 下。
 
-## 回归与录像
+## 三关单圈录像
+
+使用前面的命令安装插件并在 Godot 中完成一次资源导入。准备带 H.264 和 AAC 编码器的 FFmpeg，再从工程根目录运行下面的脚本。
+
+```powershell
+./record-laps.ps1 -Godot 'C:/Godot/Godot_v4.7.2-stable_win64.exe' -Ffmpeg 'C:/ffmpeg/bin/ffmpeg.exe'
+```
+
+脚本在独立桌面启动实际比赛场景，以固定 60 Hz 提交驾驶输入并逐帧采集 1920 × 1080 画面。第一关使用专家级对手并在首弯执行手刹漂移，另外两关使用竞速难度。转播镜头跟随实际车身，路障、碰撞、腾空和圈速来自游戏。录制从倒计时开始，保留第一次过线后的成绩镜头。测试不改写个人纪录。
+
+`build/showcase/` 中包含带章节的 `SomeCar-Three-Laps.mp4`、三个独立 MP4 和 `laps.json`。每关须完整过线且零复位。转码后解码整部影片核对总帧数。可加 `-Encoder h264_nvenc` 使用 NVIDIA 编码器，或传入 `-Recordings @('目录1','目录2','目录3')` 对保留了 `race.mjpg`、`race.wav` 和 `lap.json` 的录像目录重新编码。
+
+## 回归与短片
 
 以下命令只让验证程序向车辆提供输入，物理结果和圈速均来自实际游戏。测试模式不修改个人记录。录像参数会写出 30 fps PNG 序列和同时间轴的 `audio.wav`。请选择已有的空目录。
 

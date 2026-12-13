@@ -1,12 +1,12 @@
 extends Node3D
-## One clock per race. When a course has material deposits the solver
-## advances the structure itself, six rigid steps for every material step.
+## The game supplies deposits and selects the active regions. SomeVoxel
+## advances the structure and returns its pose on the structure clock.
 signal state_updated(data:Dictionary)
 const Structure=preload("res://addons/somevoxel/gpu/resident/structure.gd")
-const Solver=preload("res://addons/somevoxel/gpu/resident/solver.gd")
+const Regions=preload("res://addons/somevoxel/gpu/resident/regions.gd")
+const SOLID_TICKS:=roundi(Structure.HZ*Regions.DT)
 const Grid=preload("race_grid.gd")
-var rigid:=Structure.new()
-var matter:=Solver.new()
+var matter:=Regions.new()
 var bed:Dictionary
 var shape:=Grid.SHAPE
 var pitch:=Grid.PITCH
@@ -14,7 +14,7 @@ var centres:=PackedVector2Array()
 var wake_radius:=0.
 var waterfall_region:=-1
 var camera:Camera3D
-var hz:=Structure.HZ
+var hz:=roundi(1./Regions.DT)
 var operational:=false
 var last_error:=""
 var tick:=0
@@ -28,19 +28,16 @@ var totals:=PackedInt32Array([0,0,0])
 var delta:=PackedInt32Array([0,0])
 
 func _ready() -> void:
-	add_child(rigid)
 	add_child(matter)
-	rigid.state_updated.connect(_receive)
 	matter.state_updated.connect(_materials)
 
-func load_track(_track,eye:Camera3D,materials:Dictionary) -> void:
+func load_track(eye:Camera3D,materials:Dictionary) -> void:
 	camera=eye
 	bed=materials
 	shape=bed.get("shape",Grid.SHAPE)
 	pitch=bed.get("pitch",Grid.PITCH)
 	waterfall_region=bed.get("waterfall_region",-1)
 	centres.clear()
-	hz=Structure.HZ if bed.is_empty() else roundi(1./Solver.DT)
 	if bed.is_empty(): return
 	# Slabs share a footprint but can have different world-space origins.
 	# Include the corners plus a car length before the nose reaches them.
@@ -50,11 +47,8 @@ func load_track(_track,eye:Camera3D,materials:Dictionary) -> void:
 		centres.append(Vector2(origin.x,origin.z)+half)
 	print("Resident bed ",bed.positions.size()," IDs, sand=",bed.kinds.count(1)," water=",bed.kinds.count(2))
 
-func _receive(data:Dictionary) -> void:
-	if not sync: state_updated.emit(data)
-
 func _materials(data:Dictionary) -> void:
-	if not sync and data.has("structure"): _receive(data.structure)
+	if not sync and data.has("structure"): state_updated.emit(data.structure)
 
 func contacts(snapshot:Dictionary) -> void:
 	if bed.is_empty(): return
@@ -62,7 +56,7 @@ func contacts(snapshot:Dictionary) -> void:
 	for i in 3: totals[i]=snapshot.exchange[13+i]
 
 func place(center:Vector3,q:Quaternion) -> Dictionary:
-	return rigid.place_compound(center,q) if bed.is_empty() else matter.place_compound(center,q)
+	return matter.place_compound(center,q)
 
 func initialize(assembly:Structure.Assembly) -> bool:
 	tick=0
@@ -74,9 +68,9 @@ func initialize(assembly:Structure.Assembly) -> bool:
 	awake=0
 	peak=0
 	if bed.is_empty():
-		operational=rigid.initialize(assembly)
-		last_error=rigid.last_error
-		return operational
+		last_error="Missing course material layout"
+		operational=false
+		return false
 	var seed:=bed.duplicate()
 	seed.structure=assembly
 	# The occupied voxel is a coarse parcel with free space around it.
@@ -119,19 +113,13 @@ func nearby(p:Vector3,v:Vector3,dt:float) -> void:
 
 func step(steps:int,publish:bool,controls:PackedVector4Array,force:Vector3,torque:Vector3,strikes:PackedVector4Array) -> void:
 	sync=not publish
-	if bed.is_empty():
-		rigid.step(steps,publish,controls,force,torque,strikes)
-		tick=rigid.tick
-	else:
-		matter.step(steps,{"active_regions":active,"controls":controls,"force":force,"torque":torque,"strikes":strikes},Vector3.ZERO,false)
-		tick=matter.tick*Solver.GridExchange.GRID_RATIO
+	matter.step(steps,{"active_regions":active,"controls":controls,"force":force,"torque":torque,"strikes":strikes},Vector3.ZERO,false)
+	tick=matter.tick*SOLID_TICKS
 
 func debug_snapshot(full:=false) -> Dictionary:
-	if bed.is_empty(): return rigid.debug_snapshot(full)
 	return matter.debug_structure(full)
 
 func shutdown() -> void:
-	rigid.shutdown()
 	matter.shutdown()
 	bed.clear()
 	operational=false
