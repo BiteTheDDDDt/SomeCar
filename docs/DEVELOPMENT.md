@@ -54,7 +54,7 @@ SomeCar 是一个独立的 Godot 4.7.2 工程，唯一的物理依赖是通过 G
 
 ```powershell
 git submodule update --init --recursive
-./somevoxel/godot/install-resident.ps1 -Module Regions -Destination addons/somevoxel/gpu/resident
+./somevoxel/godot/install-resident.ps1 -Module Regions -Destination (Join-Path (Get-Location).Path 'addons/somevoxel/gpu/resident')
 ./tests/verify-boundary.ps1
 ./build-windows.ps1 -Godot 'C:/Godot/Godot_v4.7.2-stable_win64.exe' -Template 'C:/Godot/templates/windows_release_x86_64.exe'
 ```

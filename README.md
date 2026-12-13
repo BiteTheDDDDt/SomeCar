@@ -51,7 +51,7 @@ SomeCar 是一款单人街机赛车游戏。你将驾驶 27 号赛车，与三�
 ```powershell
 git clone --recurse-submodules https://github.com/BiteTheDDDDt/SomeCar.git
 Set-Location SomeCar
-./somevoxel/godot/install-resident.ps1 -Module Regions -Destination addons/somevoxel/gpu/resident
+./somevoxel/godot/install-resident.ps1 -Module Regions -Destination (Join-Path (Get-Location).Path 'addons/somevoxel/gpu/resident')
 ./tests/verify-boundary.ps1
 ```
 
