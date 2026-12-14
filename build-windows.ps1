@@ -101,7 +101,7 @@ try {
 
     $sprint = Get-OutputFolder (Join-Path $work 'sprint')
     Invoke-BuildStage 'sprint' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
-        '--','--race-test','--live','--sprint',"--captures=$sprint")
+        '--','--race-test','--live','--garage-swap','--sprint',"--captures=$sprint")
     if (!(Select-String -LiteralPath (Join-Path $work 'sprint.log') -SimpleMatch 'Verified SomeCar sprint' -Quiet)) {
         throw "Menu and sprint test failed. See $verify\sprint.log"
     }
@@ -144,17 +144,22 @@ try {
         Copy-Item -LiteralPath (Join-Path $sky "$shot.png") -Destination $target -Force
     }
 
-    $tide = Get-OutputFolder (Join-Path $work 'tide')
-    Invoke-BuildStage 'tide' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
-        '--','--race-test','--tide',"--captures=$tide")
-    if (!(Select-String -LiteralPath (Join-Path $work 'tide.log') -SimpleMatch 'Verified SomeCar race' -Quiet) -or
-            !(Select-String -LiteralPath (Join-Path $work 'tide.log') -SimpleMatch 'Loaded packed tide grid' -Quiet)) {
-        throw "The packaged sand race failed verification. See $verify\tide.log"
-    }
-    foreach ($shot in 'start','ramp','crest','lagoon','spray','summit','crossing','telemetry','finish') {
-        $target = Join-Path $verify "tide-$shot.png"
-        Assert-OutputFile $target
-        Copy-Item -LiteralPath (Join-Path $tide "$shot.png") -Destination $target -Force
+    foreach ($stage in 'tide','tide-truck') {
+        $tide = Get-OutputFolder (Join-Path $work $stage)
+        $options = @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+            '--','--race-test','--tide',"--captures=$tide")
+        if ($stage -eq 'tide-truck') { $options += '--truck' }
+        Invoke-BuildStage $stage $exe $options
+        $log = Join-Path $work "$stage.log"
+        if (!(Select-String -LiteralPath $log -SimpleMatch 'Verified SomeCar race' -Quiet) -or
+                !(Select-String -LiteralPath $log -SimpleMatch 'Loaded packed tide grid' -Quiet)) {
+            throw "The packaged sand race failed verification. See $verify\$stage.log"
+        }
+        foreach ($shot in 'start','ramp','crest','lagoon','spray','summit','crossing','telemetry','finish') {
+            $target = Join-Path $verify "$stage-$shot.png"
+            Assert-OutputFile $target
+            Copy-Item -LiteralPath (Join-Path $tide "$shot.png") -Destination $target -Force
+        }
     }
 
     Invoke-BuildStage 'live' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',

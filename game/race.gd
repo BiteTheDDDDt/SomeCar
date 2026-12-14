@@ -20,7 +20,9 @@ var prior_mode:=INTRO
 var level:=-1
 var difficulty:=1
 var loading_step:=0
-var _records:=PackedFloat32Array([0.,0.,0.,0.])
+var truck:=false
+var _records:=PackedFloat32Array([0.,0.,0.,0.,0.,0.,0.,0.])
+var _lineup:=0
 var _loaded:=-1
 var _worker:=Thread.new()
 var _assist:=true
@@ -99,9 +101,9 @@ func _ready() -> void:
 	layer.add_child(hud)
 	world.state_updated.connect(receive)
 	if not scripted:
-		for i in RECORD.size():
+		for i in _records.size():
 			var file:=ConfigFile.new()
-			if file.load(RECORD[i])==OK: _records[i]=file.get_value("race","best",0.)
+			if file.load(_record_path(i))==OK: _records[i]=file.get_value("race","best",0.)
 	hud.build(self)
 	get_viewport().disable_3d=true
 	select_level(0)
@@ -110,10 +112,23 @@ func _ready() -> void:
 		add_child(test)
 		test.run.call_deferred(self,args)
 
+func _record_path(slot:int) -> String:
+	var path:String=RECORD[slot%RECORD.size()]
+	return path.replace(".cfg","_4x4.cfg") if slot>=RECORD.size() else path
+
+func _record_slot() -> int:
+	return level+int(truck)*RECORD.size()
+
+func select_car(use_truck:bool) -> void:
+	if mode!=INTRO or truck==use_truck: return
+	truck=use_truck
+	best=_records[_record_slot()]
+	hud.queue_redraw()
+
 func select_level(index:int) -> void:
 	if mode!=INTRO or level==index: return
 	level=index
-	best=_records[index]
+	best=_records[_record_slot()]
 	hud.queue_redraw()
 
 func return_to_menu() -> void:
@@ -136,6 +151,14 @@ static func survey(index:int) -> Array:
 		3: grid=preload("tide_grid.gd").new().build(course)
 	return [course,grid]
 
+func _build_vehicle() -> void:
+	driver=Driver.new(track,truck)
+	player=Coupe.new()
+	location.add_child(player)
+	player.build(Color("#fc361b"),27,truck)
+	player.set_offroad(track.offroad)
+	hud.bind_course()
+
 func load_race() -> void:
 	mode=LOADING
 	loading_step=0
@@ -143,7 +166,13 @@ func load_race() -> void:
 	hud.queue_redraw()
 	await RenderingServer.frame_post_draw
 	sound.build(scripted)
+	# Draw a mixed grid once per entry. A restart keeps these opponents.
+	_lineup=2 if testing else randi_range(1,6)
 	if _loaded==level:
+		if driver.car.truck!=truck:
+			player.free()
+			_build_vehicle()
+		rivals.lineup(_lineup)
 		begin_race()
 		return
 	world.shutdown()
@@ -160,14 +189,11 @@ func load_race() -> void:
 	location=Node3D.new()
 	add_child(location)
 	track=data[0]
-	driver=Driver.new(track)
-	driver.assists=_assist
 	assembly=Structure.Assembly.new()
-	player=Coupe.new()
 	freight=Freight.new()
 	rivals=Rivals.new()
 	rivals.difficulty=difficulty
-	for node in [freight,player,rivals]: location.add_child(node)
+	for node in [freight,rivals]: location.add_child(node)
 	if track.offroad:
 		var terrain:=track.field
 		if not assembly.set_terrain(terrain.origin,terrain.pitch,terrain.size,terrain.cells,true):
@@ -189,16 +215,14 @@ func load_race() -> void:
 	roost.build(track)
 	loading_step=3
 	await RenderingServer.frame_post_draw
-	player.build(Color("#fc361b"),27)
-	player.set_offroad(track.offroad)
-	rivals.build(track)
+	_build_vehicle()
+	rivals.build(track,_lineup)
 	freight.build(track,assembly)
 	rivals.set_centres(freight.centres)
 	freight.hit.connect(hit_cargo)
 	rivals.bumped.connect(bump)
 	world.load_track(camera,data[1])
 	_loaded=level
-	hud.bind_course()
 	begin_race()
 
 func begin_race() -> void:
@@ -208,7 +232,7 @@ func begin_race() -> void:
 	get_viewport().disable_3d=false
 	rivals.difficulty=difficulty
 	driver.assists=_assist
-	reset_session()
+	reset_session(true)
 	ready_ok=world.operational
 	print("Circuit ",level+1," length=",track.length_m," breakables=",freight.count," rigid cells=",assembly.bodies.size()/24)
 
@@ -258,7 +282,7 @@ func light_scene() -> void:
 	tire_marks.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tire_marks.mesh=trail_mesh
 
-func reset_session() -> void:
+func reset_session(new_grid:=false) -> void:
 	inspection=false
 	close_up=false
 	mode=COUNT
@@ -268,7 +292,7 @@ func reset_session() -> void:
 		push_error("Car specification rejected")
 		get_tree().quit(1)
 		return
-	if not (world.operational and world.tick==0) and not world.initialize(assembly):
+	if (new_grid or not world.operational or world.tick!=0) and not world.initialize(assembly):
 		push_error(world.last_error)
 		get_tree().quit(1)
 		return
@@ -315,7 +339,7 @@ func recover() -> void:
 	var parked:=clampf(driver.lane.y,-2.6,2.6)
 	if absf(parked)<1.9: parked=-2.35
 	driver.setup(driver.lane.x,parked)
-	var restored:=world.place(driver.pose*driver.COM,driver.pose.basis.get_rotation_quaternion())
+	var restored:=world.place(driver.pose*driver.car.com,driver.pose.basis.get_rotation_quaternion())
 	if restored.is_empty():
 		push_error("Failed to place compound")
 		get_tree().quit(1)
@@ -348,6 +372,7 @@ func receive(data:Dictionary) -> void:
 	var dt:float=float(data.tick-last_stamp)/Structure.HZ
 	last_stamp=data.tick
 	world.contacts(data)
+	rivals.reaction(data.kinematic_impulses,dt)
 	var current:=driver.lane.x
 	var previous:=driver.rig
 	driver.read(data.rig)
@@ -358,7 +383,7 @@ func receive(data:Dictionary) -> void:
 			sound.tear(.85)
 			shake=maxf(shake,.052)
 			notice=1.45
-			hint=Driver.NAMES[i]+"脱落"
+			hint=("备胎" if truck and i==7 else Driver.NAMES[i])+"脱落"
 	var broken:=freight.smashed
 	freight.present(data.bodies,data.spalls)
 	if freight.smashed>broken:
@@ -393,11 +418,11 @@ func score() -> void:
 	times.append(time)
 	if best<=0. or time<best:
 		best=time
-		_records[level]=time
+		_records[_record_slot()]=time
 		if not testing:
 			var file:=ConfigFile.new()
 			file.set_value("race","best",best)
-			file.save(RECORD[level])
+			file.save(_record_path(_record_slot()))
 	if scripted: print("Lap ",lap," time=",time," rank=",place," destroyed=",freight.smashed," resets=",resets)
 	if lap==LAPS:
 		mode=FINISHED
@@ -421,6 +446,8 @@ func handle(key:int) -> void:
 	elif mode==INTRO and key in [KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
 		var step:=-1 if key in [KEY_A,KEY_LEFT,KEY_UP] else 1
 		select_level(posmod(level+step,RECORD.size()))
+	elif mode==INTRO and key in [KEY_Q,KEY_E]:
+		select_car(not truck)
 	elif mode==INTRO and key==KEY_TAB:
 		choose_pace((difficulty+1)%3)
 	elif key==KEY_F3:
@@ -476,6 +503,7 @@ func _input(event:InputEvent) -> void:
 		if mode==INTRO:
 			var button:=hud.option_at(event.position)
 			if button==Hud.START_BUTTON: handle(KEY_ENTER)
+			elif button>=Hud.CAR_FIRST: select_car(button==Hud.CAR_FIRST+1)
 			elif button>=Hud.PACE_FIRST: choose_pace(button-Hud.PACE_FIRST)
 			elif button>=0: select_level(button)
 		elif mode==FINISHED: handle(KEY_ENTER)
@@ -555,6 +583,11 @@ func follow(dt:float) -> void:
 			var edge:=track.closest(eye)
 			if edge.z>7.4: eye.y+=minf(2.8,(edge.z-7.4)*.96)
 		eye+=shake*Vector3(sin(elapsed*102.),sin(elapsed*151.),sin(elapsed*85.))
+	if truck:
+		var raised:=.56 if view==0 else .38
+		eye.y+=raised
+		aim.y+=.39
+		if view==0: eye-=f*.58
 	camera_seed=false
 	camera.position=eye
 	camera.look_at(aim)
@@ -569,7 +602,7 @@ func rub_trail() -> void:
 	var p:=driver.pose.origin-driver.pose.basis.x*1.32
 	p.y=.019
 	var side:=driver.pose.basis.z.slide(Vector3.UP).normalized()
-	var ends:Array[Vector3]=[p+side*.82,p-side*.82]
+	var ends:Array[Vector3]=[p+side*driver.car.lateral,p-side*driver.car.lateral]
 	if previous_wheels.is_empty():
 		previous_wheels=ends
 		return
@@ -612,8 +645,9 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 				last_rail=driver.boundary_hits
 				bump(.82)
 			var sync:=scripted and not test_live
-			world.nearby(driver.pose.origin,driver.velocity,h)
-			world.step(steps,not sync,driver.controls,driver.force,driver.torque,driver.strikes)
+			var boxes:=rivals.colliders(driver.pose.origin,h)
+			world.nearby(driver.pose.origin,driver.velocity,h,boxes)
+			world.step(steps,not sync,driver.controls,driver.force,driver.torque,driver.strikes,boxes)
 			if sync: receive(world.debug_snapshot())
 			var road_dir:=track.tangent(driver.lane.x)
 			wrong=wrong+h if road_dir.dot(driver.velocity)<-1. else 0.

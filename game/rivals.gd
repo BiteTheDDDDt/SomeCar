@@ -36,20 +36,100 @@ var _height := PackedFloat32Array([0.,0.,0.])
 var _vertical_speed := PackedFloat32Array([0.,0.,0.])
 var _up := PackedVector3Array([Vector3.UP,Vector3.UP,Vector3.UP])
 
-func build(track) -> void:
-	_track = track
+const Vehicle=preload("vehicle.gd")
+const NEAR:=25.
+const BOXES:=5 # Four tyre patches and the lower hull of each car
+const BOX_COUNT:=3*BOXES
+var trucks:Array[bool]=[]
+var specs:Array[Vehicle]=[]
+var _last:=PackedVector3Array()
+var _grounded:=[true,true,true]
+var _wet:=PackedFloat32Array([0.,0.,0.])
+var _resistance:=PackedFloat32Array([0.,0.,0.])
+var _reaction:=PackedFloat32Array([0.,0.,0.])
+var _slope:=PackedFloat32Array([0.,0.,0.])
+var _rolling:=PackedFloat32Array([0.,0.,0.])
+var impulse:=PackedFloat32Array([0.,0.,0.])
+
+func build(track,mask:int) -> void:
+	_track=track
+	lineup(mask)
+
+func lineup(mask:int) -> void:
+	for car in _cars: car.free()
+	_cars.clear()
+	specs.clear()
+	trucks.clear()
 	for i in 3:
-		var car := Coupe.new()
+		var truck:=(mask&(1<<i))!=0
+		trucks.append(truck)
+		specs.append(Vehicle.new(truck,_track.offroad))
+		var car:=Coupe.new()
 		add_child(car)
-		car.build(colors[i],NUMBERS[i])
+		car.build(colors[i],NUMBERS[i],truck)
 		_cars.append(car)
-	reset()
+
+func telemetry(i:int) -> Vector3:
+	return Vector3(_speed[i],_resistance[i],_wet[i])
+
+# The pilot plans a path. Supply the actual tyre and belly motion to the
+# active particle beds. Distant cars use the terrain estimate alone.
+func colliders(player:Vector3,dt:float) -> PackedVector4Array:
+	var shapes:=PackedVector4Array()
+	shapes.resize(BOX_COUNT*4)
+	for i in 3:
+		var t:=_cars[i].transform
+		if t.origin.distance_squared_to(player)>NEAR*NEAR: continue
+		var spec:=specs[i]
+		var basis:Basis=_track.basis(progress[i])
+		var v:=basis.x*_speed[i]+basis.z*_slide[i]+Vector3.UP*_vertical_speed[i]
+		var q:=t.basis.get_rotation_quaternion()
+		for j in BOXES:
+			var half:=Vector3(1.98,.13,spec.half.z*.88)
+			var p:=Vector3(0.,spec.clearance+half.y,0.)
+			if j<4:
+				half=Vector3(spec.radius*.64,spec.radius*.69,spec.width)
+				p=Vector3(spec.AXLE if j<2 else -spec.AXLE,half.y-spec.lift,spec.lateral*(-1. if j%2==0 else 1.))
+			var at:=t*p-v*dt
+			var k:=4*(i*BOXES+j)
+			shapes[k]=Vector4(at.x,at.y,at.z,1./spec.kg)
+			shapes[k+1]=Vector4(q.x,q.y,q.z,q.w)
+			shapes[k+2]=Vector4(v.x,v.y,v.z,0.)
+			shapes[k+3]=Vector4(half.x,half.y,half.z,0.)
+	return shapes
+
+# Use cumulative impulse differences so an asynchronous pose packet may
+# skip steps without losing or applying the same reaction twice.
+func reaction(current:PackedVector3Array,dt:float) -> void:
+	for i in 3:
+		var push:=Vector3.ZERO
+		for j in BOXES:
+			var k:=i*BOXES+j
+			push+=current[k]-_last[k]
+		impulse[i]+=push.length()
+		var dv:=push/specs[i].kg
+		var basis:Basis=_track.basis(progress[i])
+		var along:=dv.dot(basis.x)
+		_speed[i]=maxf(0.,_speed[i]+along)
+		_slide[i]=clampf(_slide[i]+dv.dot(basis.z),-4.25,4.25)
+		_reaction[i]=lerpf(_reaction[i],maxf(0.,-along/dt),1.-exp(-12.*dt))
+		_resistance[i]=_rolling[i]+_reaction[i]
+	_last=current
 
 func set_centres(stations: PackedFloat32Array) -> void:
 	_centres = stations
 
 func reset() -> void:
+	_last=PackedVector3Array()
+	_last.resize(BOX_COUNT)
 	for i in 3:
+		_slope[i]=0.
+		_wet[i]=0.
+		_rolling[i]=0.
+		_reaction[i]=0.
+		_resistance[i]=0.
+		impulse[i]=0.
+		_grounded[i]=true
 		progress[i] = GRID[i]
 		finish_times[i] = 0.
 		_speed[i] = 0.
@@ -68,23 +148,25 @@ func reset() -> void:
 # The lane planner owns horizontal motion. Recover the contact plane from
 # the four tyre footprints so both cross-slope and steering affect lift.
 func _offroad_pose(i: int, dt: float, flat: Basis, origin: Vector3) -> Transform3D:
-	var ax := flat.x*1.32
-	var side := flat.z*.82
-	var nose := origin+ax
-	var tail := origin-ax
-	var fl: float = _track.field.sample(nose.x-side.x,nose.z-side.z).x
-	var fr: float = _track.field.sample(nose.x+side.x,nose.z+side.z).x
-	var rl: float = _track.field.sample(tail.x-side.x,tail.z-side.z).x
-	var rr: float = _track.field.sample(tail.x+side.x,tail.z+side.z).x
-	var support := (fl+fr+rl+rr)*.25+.115
-	var grade := ((fl-rl)+(fr-rr))/(4.*1.32)
-	var bank := ((fr-fl)+(rr-rl))/(4.*.82)
-	var normal := (Vector3.UP-flat.x*grade-flat.z*bank).normalized()
+	var spec:=specs[i]
+	var ax:=flat.x*spec.AXLE
+	var side:=flat.z*spec.lateral
+	var y:=PackedFloat32Array()
+	var deepest:=0.
+	for offset:Vector3 in [ax-side,ax+side,-ax-side,-ax+side]:
+		var p:=origin+offset
+		var surf:Vector4=_track.field.sample(p.x,p.z)
+		y.append(surf.x-surf.y*(.027 if spec.truck else .046))
+		deepest=maxf(deepest,surf.z)
+	var support:=(y[0]+y[1]+y[2]+y[3])*.25+spec.lift
+	var grade:=((y[0]-y[2])+(y[1]-y[3]))/(4.*spec.AXLE)
+	var bank:=((y[1]-y[0])+(y[3]-y[2]))/(4.*spec.lateral)
+	var normal:=(Vector3.UP-flat.x*grade-flat.z*bank).normalized()
 	var speed := Vector2(_speed[i],_slide[i]).length()
-	# A wheel can push up but cannot pull a car down over a crest. A
-	# zero-length step places the car at rest on the grid during reset.
+	# A wheel can push up but cannot pull a car down over a crest.
 	var falling := _height[i]+(_vertical_speed[i]-.5*9.81*dt)*dt
-	if dt<=0. or falling<=support:
+	_grounded[i]=dt<=0. or falling<=support
+	if _grounded[i]:
 		_height[i] = support
 		_vertical_speed[i] = grade*speed
 	else:
@@ -92,6 +174,8 @@ func _offroad_pose(i: int, dt: float, flat: Basis, origin: Vector3) -> Transform
 		_vertical_speed[i] -= 9.81*dt
 		var pitch := clampf(_vertical_speed[i]/maxf(speed,5.),-.36,.36)
 		normal = (Vector3.UP-flat.x*pitch).normalized()
+	_slope[i]=grade
+	_wet[i]=maxf(0.,deepest-(_height[i]-support))
 	# Avoid constructing a rotation about a near-zero axis on flat sand.
 	_up[i] = normal if dt<=0. else _up[i].lerp(normal,1.-exp(-18.*dt)).normalized()
 	var right := flat.x.cross(_up[i]).normalized()
@@ -149,9 +233,10 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 	# Longer, firm approaches in the mountain stage allow higher entry speeds.
 	if _track.stunt: pace_factor *= 1.12
 	# Continuous loose sand and broad fords slow the field even between crests.
-	if _track.tide: pace_factor *= .84
+	if _track.tide: pace_factor *= .96
 	var effort := pace_factor*pace_factor
 	var top: float = TOP[i]*pace_factor*(1.-.065*_wear[i])
+	if trucks[i]: top*=1.02 if _track.offroad else .92
 	var limit := top
 	var traction := 1.
 	# Brake before reaching a tight turn. Rate is lower on the outside
@@ -167,9 +252,10 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 			var ground: Vector4 = _track.field.sample(p.x,p.z)
 			var wet := smoothstep(.015,.23,ground.z)
 			grip = clampf(ground.w*(1.-.16*wet-.09*ground.y),.55,1.)
-			local_limit *= .82-.20*ground.y-(.385 if _track.tide else .34)*wet
+			local_limit *= .82-.19*ground.y-(.27 if trucks[i] else .31)*wet
 			if d==0: traction = grip
 		var corner := sqrt(CORNER[i]*effort*grip*radius_factor/maxf(.001,absf(bend)))
+		if trucks[i]: corner*=.92
 		var safe := minf(local_limit,corner)
 		limit = minf(limit,sqrt(safe*safe+maxf(0.,d-3.)*2.*BRAKE[i]*effort*minf(traction,grip)))
 	var gap: float = _track.gap(road_s,s)
@@ -199,8 +285,32 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 		_commit[i] = 3.
 		across = -across
 	_braking[i] = _speed[i] > follow+.65
-	var drive: float = ACCEL[i]*(1.-.10*_wear[i])
-	_speed[i] = move_toward(_speed[i],follow,(16. if _speed[i]>follow else drive)*effort*traction*dt)
+	var drive:float=ACCEL[i]*(1.-.10*_wear[i])
+	if trucks[i]: drive*=1.06 if _track.offroad else .92
+	if not _track.offroad:
+		_speed[i]=move_toward(_speed[i],follow,(16. if _speed[i]>follow else drive)*effort*dt)
+	elif _grounded[i]:
+		var speed:=_speed[i]
+		# Soil compaction and grade apply even when a driver has not
+		# reached the planned corner speed. Use drag in distant fords
+		# where the GPU bed sleeps, never add it to measured recoil.
+		var drag:=0.
+		if _track.offroad:
+			var tyre:Vector3=_track.flat_point(s,_lane[i])
+			var loose:float=_track.field.sample(tyre.x,tyre.z).y
+			var sink:=loose*(.027 if trucks[i] else .046)
+			drag=sink*(19.+.58*speed)
+			var immersion:=clampf(_wet[i]/specs[i].radius,0.,1.)
+			var far:=float(_cars[i].position.distance_squared_to(player.pose.origin)>NEAR*NEAR)
+			drag+=far*immersion*speed*speed*(.067 if trucks[i] else .08)
+			traction*=1.-.48*immersion
+		_rolling[i]=drag
+		var throttle:=clampf((follow-speed)*3.5,-16.,drive)
+		var gravity:=9.81*_slope[i]/sqrt(1.+_slope[i]*_slope[i])
+		_speed[i]=maxf(0.,speed+(throttle*effort*traction-drag-gravity)*dt)
+	else:
+		_rolling[i]=0.
+		return
 	# Move towards the inside at the apex and let the line open on exit.
 	var curve: float = _track.turn(s+5.)
 	var entry: float = _track.turn(s+22.)
@@ -227,20 +337,20 @@ func _strike_point(driver: Transform3D, rival: Transform3D, normal: Vector3) -> 
 
 func _contact(i: int, dt: float, player) -> void:
 	const Contact = preload("res://addons/somevoxel/gpu/resident/planar_contact.gd")
-	const HALF := Vector3(2.22,.575,1.01)
+	var spec:=specs[i]
 	var rival := _cars[i].transform
 	var driver: Transform3D = player.pose
 	var basis: Basis = _track.basis(progress[i])
 	var velocity := basis.x*_speed[i]+basis.z*_slide[i]
 	if _track.offroad: velocity.y = _vertical_speed[i]
-	var contact := Contact.boxes(driver,HALF,player.KG,player.velocity,player.angular,
-		rival,HALF,velocity,Vector4(175.,10.5,168.,.35),.16,minf(.052,dt+.021),
+	var contact := Contact.boxes(driver,player.car.half,player.car.kg,player.velocity,player.angular,
+		rival,spec.half,velocity,Vector4(175.,10.5,168.,.35),.16,minf(.052,dt+.021),
 		Vector2(.31,.07),Vector2(.68,.46),Vector2(1.65,46.))
 	if not contact: return
 	player.force += contact.force
 	player.torque += contact.torque
 	player.strike(_strike_point(driver,rival,contact.normal),contact)
-	var accel: Vector3 = contact.reaction()/player.KG
+	var accel: Vector3 = contact.reaction()/spec.kg
 	_speed[i] = clampf(_speed[i]+accel.dot(basis.x)*dt,0.,TOP[i]+6.)
 	_slide[i] = clampf(_slide[i]+accel.dot(basis.z)*dt,-3.7,3.7)
 	progress[i] -= contact.correction.dot(basis.x)

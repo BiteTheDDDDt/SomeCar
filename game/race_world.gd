@@ -6,6 +6,7 @@ const Structure=preload("res://addons/somevoxel/gpu/resident/structure.gd")
 const Regions=preload("res://addons/somevoxel/gpu/resident/regions.gd")
 const SOLID_TICKS:=roundi(Structure.HZ*Regions.DT)
 const Grid=preload("race_grid.gd")
+const Rivals=preload("rivals.gd")
 var matter:=Regions.new()
 var bed:Dictionary
 var shape:=Grid.SHAPE
@@ -75,6 +76,7 @@ func initialize(assembly:Structure.Assembly) -> bool:
 		return false
 	var seed:=bed.duplicate()
 	seed.structure=assembly
+	seed.kinematic_count=Rivals.BOX_COUNT
 	# The occupied voxel is a coarse parcel with free space around it.
 	# Fill fractions scale its mass on both sides of each impulse.
 	seed.coupling=bed.get("coupling",Vector4(1550.*.47,1000.*.55,2450.,5.))
@@ -89,7 +91,7 @@ func initialize(assembly:Structure.Assembly) -> bool:
 
 # Retain all material IDs on the device. Wake intersecting deposits
 # before the nose arrives, and let the plume settle behind the car.
-func nearby(p:Vector3,v:Vector3,dt:float) -> void:
+func nearby(p:Vector3,v:Vector3,dt:float,boxes:PackedVector4Array) -> void:
 	if bed.is_empty(): return
 	if benchmark_all:
 		active=-1
@@ -114,14 +116,24 @@ func nearby(p:Vector3,v:Vector3,dt:float) -> void:
 			# The falling water is visible far beyond the edge of its basin.
 			var radius:=76. if i==waterfall_region else wake_radius
 			if centre.distance_squared_to(nearest)<radius*radius: linger[i]=.68
+		# Each nearby rival also wakes the deposit its chassis overlaps.
+		if linger[i]<=0.:
+			for j in range(4*(Rivals.BOXES-1),boxes.size(),4*Rivals.BOXES):
+				var box:=boxes[j]
+				if box.w<=0.: continue
+				if occupied.is_empty():
+					if centres[i].distance_squared_to(Vector2(box.x,box.z))<wake_radius*wake_radius: linger[i]=.2
+				else:
+					var b:=occupied[i]
+					if box.x<b.z+3. and box.z<b.w+3. and box.x>b.x-3. and box.z>b.y-3.: linger[i]=.2
 		if linger[i]<=0.: continue
 		active|=1<<i
 		awake+=bed.region_ends[i]-(bed.region_ends[i-1] if i>0 else 0)
 	peak=maxi(peak,awake)
 
-func step(steps:int,publish:bool,controls:PackedVector4Array,force:Vector3,torque:Vector3,strikes:PackedVector4Array) -> void:
+func step(steps:int,publish:bool,controls:PackedVector4Array,force:Vector3,torque:Vector3,strikes:PackedVector4Array,boxes:PackedVector4Array) -> void:
 	sync=not publish
-	matter.step(steps,{"active_regions":active,"controls":controls,"force":force,"torque":torque,"strikes":strikes},Vector3.ZERO,false)
+	matter.step(steps,{"active_regions":active,"controls":controls,"force":force,"torque":torque,"strikes":strikes,"kinematics":boxes},Vector3.ZERO,false)
 	tick=matter.tick*SOLID_TICKS
 
 func debug_snapshot(full:=false) -> Dictionary:
@@ -129,5 +141,5 @@ func debug_snapshot(full:=false) -> Dictionary:
 
 func shutdown() -> void:
 	matter.shutdown()
-	bed.clear()
+	bed={}
 	operational=false

@@ -11,6 +11,7 @@ uniform float dent;
 uniform bool braking;
 uniform bool boost;
 uniform bool offroad;
+uniform bool truck;
 uniform bool structural;
 uniform bool released;
 uniform vec3 socket;
@@ -34,7 +35,9 @@ float noise21(vec2 p) {
 
 float shortening(vec3 p) {
     if (!structural) return dent;
-    vec2 uv=clamp((p.zy+vec2(.9,-.28))/vec2(.30,.25),vec2(0.),vec2(6.,2.));
+    vec2 origin=truck?vec2(-.99,.52):vec2(-.9,.28);
+    vec2 step_size=truck?vec2(.33,.30):vec2(.30,.25);
+    vec2 uv=clamp((p.zy-origin)/step_size,vec2(0.),vec2(6.,2.));
     int i=min(5,int(uv.x));
     vec3 rows=mix(columns[i],columns[i+1],uv.x-float(i));
     return mix(mix(rows.x,rows.y,min(1.,uv.y)),rows.z,max(0.,uv.y-1.));
@@ -48,7 +51,7 @@ vec3 shape(vec3 p,int id) {
     if (p.x>.97) {
         float local=shortening(p);
         float amount=smoothstep(1.01,2.14,p.x);
-        float lid=(1.-smoothstep(.58,.87,abs(p.z)))*smoothstep(.49,.73,p.y);
+        float lid=(1.-smoothstep(.58,.87,abs(p.z)))*smoothstep(.49,.73,p.y-(truck?.41:0.));
         float ridge=.37+.075*sin(5.*p.z);
         float fold=max(0.,min(amount/ridge,(.71-amount)/(.71-ridge)));
         float lip=max(0.,1.-abs(amount-.82)*5.55);
@@ -64,13 +67,15 @@ vec3 shape(vec3 p,int id) {
         if (!released && id==2) p.y+=.15*amount*smoothstep(.45,1.,d);
     } else if (id==3 || id==4) {
         float crease=sin(p.x*9.+p.y*6.);
-        float bulge=max(0.,1.-abs(p.x))*max(0.,1.-abs(p.y-.52)*2.8);
+        float bulge=max(0.,1.-abs(p.x))*max(0.,1.-abs(p.y-(truck?.84:.52))*2.8);
         p.z-=side*d*bulge*(.155+.048*crease);
         if (!released) {
-            vec2 pin=vec2(.84,.855*side);
+            vec2 pin=truck?vec2(.64,.94*side):vec2(.84,.855*side);
             p.xz=pin+turn(p.xz-pin,-side*.27*smoothstep(.48,.99,d));
             p.y-=smoothstep(.56,1.,d)*(.84-p.x)*.058;
         }
+    } else if (id==7 && truck) {
+        if (!released) p.y+=.09*d*(p.x+1.85);
     } else if (id==7) {
         float bend=d*(.52*abs(p.z)+.48*p.z*(damage[6].x>=damage[5].x?1.:-1.));
         p.y-=bend*.19;
@@ -99,13 +104,13 @@ void vertex() {
     pane=0.;
     if (id==-1) {
         int i=(VERTEX.x>0.?0:2)+(VERTEX.z>0.?1:0);
-        vec3 centre=vec3(sign(VERTEX.x)*1.32,.355,sign(VERTEX.z)*.82);
+        vec3 centre=vec3(sign(VERTEX.x)*1.32,truck?.525:.355,sign(VERTEX.z)*(truck?.94:.82));
         vec3 p=VERTEX-centre;
-        if (offroad) {
+        if (offroad && !truck) {
             centre.y=.29;
             p.xy*=.405/.355;
             p.z*=1.065;
-        } else if (UV.x==10.) {
+        } else if (UV.x==10. && !truck) {
             p=vec3(0.);
         }
         centre.y+=springs[i];
@@ -200,7 +205,8 @@ void fragment() {
         base+=vec3(.043,.086,.127)*(sky+edge);
         base+=vec3(.047,.064,.085)*smoothstep(.86,.90,ray.y);
         if (wear>.04) {
-            vec2 uv=pane>1.5?original.xy:vec2(original.z,original.y*2.);
+            float y=original.y-(truck?.44:0.);
+            vec2 uv=pane>1.5?vec2(original.x,y):vec2(original.z,y*2.);
             vec2 focal=pane>1.5?vec2(.25,1.):vec2(-.32,2.13);
             float cracks=fracture(uv-focal,wear,1.17,px);
             if (pane<1.5) cracks=max(cracks,fracture(uv-vec2(.41,2.009),wear*.79,4.64,px));

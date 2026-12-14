@@ -1,5 +1,5 @@
 extends Node3D
-## SC coupe. Shared paint and glass shader, independently mounted body panels.
+## SC coupe and rally truck. Shared paint and glass shader, independently mounted body panels.
 ## Local X points ahead. The datum is the road between the two axles.
 
 const Rig=preload("res://addons/somevoxel/gpu/resident/compound.gd")
@@ -14,6 +14,16 @@ const EXTENTS:=[
 	Vector3(.92,.522,.226),Vector3(.92,.522,.226),
 	Vector3(.215,.257,.35),Vector3(.215,.257,.35),Vector3(.162,.154,.977)]
 const MASSES:=[5.8,5.8,11.4,16.5,16.5,5.6,5.6,4.1]
+# The truck has a spare wheel and carrier in the final attachment slot.
+const TRUCK_MOUNTS:=[
+	Vector3(2.09,.837,-.508),Vector3(2.09,.837,.508),Vector3(1.445,1.163,0.),
+	Vector3(.0,1.11,-.902),Vector3(.0,1.11,.902),
+	Vector3(-2.078,.869,-.749),Vector3(-2.078,.869,.749),Vector3(-1.355,1.248,0.)]
+const TRUCK_EXTENTS:=[
+	Vector3(.162,.357,.508),Vector3(.162,.357,.508),Vector3(.678,.079,.658),
+	Vector3(.655,.598,.175),Vector3(.655,.598,.175),
+	Vector3(.16,.289,.27),Vector3(.16,.289,.27),Vector3(.534,.324,.545)]
+const TRUCK_MASSES:=[9.1,9.1,14.8,21.2,21.2,8.6,8.6,31.7]
 const AXLE:=1.32
 const TRACK:=.82
 const RADIUS:=.355
@@ -47,6 +57,7 @@ var _paint:Color
 var _number:String
 var _rolling:=false
 var _offroad:=false
+var _truck:=false
 var _piece:=-1
 var _panels:Array[MeshInstance3D]=[]
 var _body:MeshInstance3D
@@ -86,28 +97,33 @@ func _surface(section:Section,label:String) -> MeshInstance3D:
 	add_child(model)
 	return model
 
-func build(paint:Color,number:int) -> void:
+func build(paint:Color,number:int,truck:=false) -> void:
+	_truck=truck
 	for i in MOUNTS.size()+1: _sections.append(Section.new())
 	_paint=paint
 	_number="%02d"%posmod(number,100)
-	_box(Vector3(0.,.201,0.),Vector3(4.32,.13,1.45),INK)
-	for side:float in [-1.,1.]:
-		_shell(side)
-		_greenhouse(side)
-		_door(side)
-	_tail()
-	_nose()
-	_roof()
-	_mechanicals()
-	_rolling=true
-	for side:float in [-1.,1.]:
-		for axle:float in [-AXLE,AXLE]: _wheel(axle,side)
-	_rolling=false
+	if _truck:
+		preload("rally_truck.gd").new().build(self)
+	else:
+		_box(Vector3(0.,.201,0.),Vector3(4.32,.13,1.45),INK)
+		for side:float in [-1.,1.]:
+			_shell(side)
+			_greenhouse(side)
+			_door(side)
+		_tail()
+		_nose()
+		_roof()
+		_mechanicals()
+		_rolling=true
+		for side:float in [-1.,1.]:
+			for axle:float in [-AXLE,AXLE]: _wheel(axle,side)
+		_rolling=false
 	if _finish==null:
 		_finish=Shader.new()
 		_finish.code=Bodywork.FINISH
 	_material=ShaderMaterial.new()
 	_material.shader=_finish
+	_material.set_shader_parameter("truck",_truck)
 	_material.set_shader_parameter("offroad",_offroad)
 	_field.resize(7)
 	_damage.resize(8)
@@ -117,15 +133,15 @@ func build(paint:Color,number:int) -> void:
 	# split its mesh once, when the first live pose packet arrives.
 	var all:=Section.new()
 	for section in _sections: all.merge(section)
-	_body=_surface(all,"Coupe")
+	_body=_surface(all,"RallyTruck" if _truck else "Coupe")
 
 func set_offroad(enabled:bool) -> void:
-	_offroad=enabled
-	if _material: _material.set_shader_parameter("offroad",enabled)
+	_offroad=enabled and not _truck
+	if _material: _material.set_shader_parameter("offroad",_offroad)
 
 func animate(distance:float,steer:float,braking:bool,boost:bool,crush:float,rear_distance:=INF) -> void:
 	if not _material: return
-	var radius:=.405 if _offroad else RADIUS
+	var radius:=.525 if _truck else (.405 if _offroad else RADIUS)
 	if not is_finite(rear_distance): rear_distance=distance
 	_material.set_shader_parameter("roll",Vector2(fposmod(distance/radius,TAU),fposmod(rear_distance/radius,TAU)))
 	_material.set_shader_parameter("steering",steer)
@@ -154,6 +170,7 @@ func apply_damage(rig:PackedFloat32Array) -> void:
 			smoothstep(24.,420.,rig[j+2]),rig[j+3])
 	_material.set_shader_parameter("columns",_field)
 	_material.set_shader_parameter("damage",_damage)
+	var mounts:=TRUCK_MOUNTS if _truck else MOUNTS
 	for i in 8:
 		j=Rig.PART+i*16
 		var panel:=_panels[i]
@@ -163,12 +180,12 @@ func apply_damage(rig:PackedFloat32Array) -> void:
 				# not modify a panel left on the other side of the circuit.
 				var detached:ShaderMaterial=_material.duplicate()
 				detached.set_shader_parameter("released",true)
-				detached.set_shader_parameter("socket",MOUNTS[i])
+				detached.set_shader_parameter("socket",mounts[i])
 				panel.material_override=detached
 				panel.top_level=true
 			var p:=Vector3(rig[j],rig[j+1],rig[j+2])
 			var q:=Quaternion(rig[j+4],rig[j+5],rig[j+6],rig[j+7]).normalized()
-			panel.transform=Transform3D(Basis(q),p).translated_local(-MOUNTS[i])
+			panel.transform=Transform3D(Basis(q),p).translated_local(-mounts[i])
 		elif panel.top_level:
 			panel.top_level=false
 			panel.transform=Transform3D.IDENTITY
@@ -482,9 +499,9 @@ func _tail() -> void:
 		_box(Vector3(-2.201,.192,d),Vector3(.067,.173,.023),SLATE)
 		_rect(Vector3(-2.236,.184,d),z*.004,up*.076,rear,STEEL,METAL)
 
-func _exhaust(z:float) -> void:
+func _exhaust(z:float,height:=.261) -> void:
 	var rear:=Vector3.LEFT
-	var c:=Vector3(-2.248,.261,z)
+	var c:=Vector3(-2.248,height,z)
 	for i in 12:
 		var a:=TAU*i/12.
 		var b:=TAU*(i+1)/12.

@@ -210,7 +210,7 @@ func asphalt(dt: float, driver) -> void:
 		var slot: int = Rig.PATCH+4*i
 		var tyre := _tyres[i]
 		var side := -1. if i==2 else 1.
-		var p := pose*Vector3(-1.32,0.,.82*side)
+		var p := pose*Vector3(-1.32,0.,driver.car.lateral*side)
 		p.y = .02
 		var slip: float = driver.rig[slot+1]
 		var load: float = driver.rig[slot]
@@ -235,7 +235,7 @@ func update(dt: float, driver, rig: PackedFloat32Array, exchange: PackedInt32Arr
 			tyre.last = Vector3.INF
 			continue
 		var side := -1. if i%2==0 else 1.
-		var centre := pose*Vector3(1.32 if i<2 else -1.32,.29,.82*side)
+		var centre := pose*Vector3(1.32 if i<2 else -1.32,driver.car.hub,driver.car.lateral*side)
 		var ground: Vector4 = _field.sample(centre.x,centre.z)
 		var slip := absf(rig[slot+1])
 		var depth := clampf(rig[slot+2],0.,.5)

@@ -162,7 +162,6 @@ var _items:Array[Vector3i]=[] # first cell, exclusive end, material
 var _stamps:=PackedByteArray()
 var _marks:=PackedColorArray()
 var _first:=0
-var _moving_bed:=false
 var _pieces:MultiMesh
 var _chips:MultiMesh
 var _materials:Array[Spec]=[]
@@ -228,7 +227,6 @@ func _batch(label:String,mesh:Mesh,capacity:int,is_chip:bool) -> MultiMesh:
 	return batch
 
 func build(track,assembly:Solid) -> void:
-	_moving_bed=track.tide
 	_first=assembly.bodies.size()/STRIDE
 	# Effective density includes the empty volume inside hollow props.
 	# Limits are axial, shear, bending and compression failure strains.
@@ -309,13 +307,13 @@ func present(bodies:PackedFloat32Array,spalls:PackedFloat32Array) -> void:
 				_chips.set_instance_transform(debris,_pose(spalls,j,radius))
 				_chips.set_instance_color(debris,CHIP_TINT[item.z])
 				debris+=1
-		# Sand can topple a light prop without a vehicle or debris strike.
-		# Leave it in the solver but only reward a collision.
-		if _moving_bed and not touched and speed<3.: continue
+		# A rival's wake may topple props. Award nitro only once the
+		# player's compound has actually contacted the loose obstacle.
+		if not touched: continue
 		if broken and not (_stamps[id]&2):
 			_stamps[id]|=2
 			smashed+=1
-		if (touched or broken) and not (_stamps[id]&1):
+		if not (_stamps[id]&1):
 			_stamps[id]|=1
 			hit.emit(item.z,clampf(speed/22.,.12,1.))
 	_pieces.visible_instance_count=_marks.size()

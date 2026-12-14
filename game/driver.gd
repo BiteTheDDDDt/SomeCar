@@ -5,8 +5,8 @@ const Physics=preload("res://addons/somevoxel/gpu/resident/structure.gd")
 const Rig=Physics.Assembly.Compound
 const Shell=preload("res://art/coupe.gd")
 const NAMES:=["左前包围","右前包围","引擎盖","左车门","右车门","左后包围","右后包围","尾翼"]
-const COM:=Vector3(0.,.49,0.)
-const KG:=1240.
+const Vehicle=preload("vehicle.gd")
+var car:Vehicle
 # Road speed at the top of each gear, in metres per second.
 const SHIFT_SPEED:=[10.,17.,24.,31.5,40.,51.]
 var rig:=PackedFloat32Array()
@@ -68,19 +68,30 @@ var _counter_time:=0.
 var _float_time:=0.
 var _drift_rails:=0
 
-func _init(t) -> void:
+func _init(t,truck:=false) -> void:
 	track=t
+	car=Vehicle.new(truck,t.offroad)
 
 func setup(s:=0.,offset:=0.) -> Rig:
 	var spec:=Rig.new()
 	var rot:Basis=track.surface_basis(s,offset)
-	var pos:Vector3=track.point(s,offset)+rot*(COM+Vector3.UP*(.115 if track.offroad else 0.))
-	if not spec.initialize(pos,Vector3.ZERO,rot.get_rotation_quaternion(),KG,COM,Vector3(.51,1.87,1.8),.29): return null
+	var pos:Vector3=track.point(s,offset)+rot*(car.com+Vector3.UP*car.lift)
+	var inertia:=Vector3(.78,2.13,2.02) if car.truck else Vector3(.51,1.87,1.8)
+	if not spec.initialize(pos,Vector3.ZERO,rot.get_rotation_quaternion(),car.kg,car.com,inertia,.29): return null
 	var profile:=PackedVector2Array([Vector2(-2.19,.185),Vector2(2.08,.185),Vector2(2.225,.33),
 		Vector2(2.15,.6),Vector2(1.12,.77),Vector2(.43,1.21),Vector2(-.77,1.25),
 		Vector2(-1.69,.87),Vector2(-2.19,.73)])
-	if not spec.hull(profile,.99,Vector3(.7,1.27,.22)): return null
-	if not spec.panel(Vector2i(7,3),Vector2(-.9,.28),Vector2(.30,.25),1.50,.074,
+	var height:=Vector2(-.9,.28)
+	var spacing:=Vector2(.30,.25)
+	if car.truck:
+		profile=PackedVector2Array([Vector2(-2.14,.395),Vector2(1.86,.395),Vector2(2.25,.69),
+			Vector2(2.21,1.04),Vector2(.9,1.2),Vector2(.37,1.77),Vector2(-.67,1.77),
+			Vector2(-.88,1.16),Vector2(-2.2,1.09)])
+		height=Vector2(-.99,.52)
+		spacing=Vector2(.33,.30)
+		if not spec.hull(profile,1.09,Vector3(1.03,1.78,.25)): return null
+	elif not spec.hull(profile,.99,Vector3(.7,1.27,.22)): return null
+	if not spec.panel(Vector2i(7,3),height,spacing,1.50,.074,
 		Vector4(382000.,640.,3100.,16500.),Vector4(24000.,142.,14.,.46)): return null
 	# Yield energy and fastener reach differ by material. The front latch
 	# can also fail directly from the local crush of the beam under it.
@@ -88,22 +99,32 @@ func setup(s:=0.,offset:=0.) -> Rig:
 	const TRAVEL:=[.119,.119,.187,1.,1.,1.,1.,1.]
 	const REACH:=[.78,.78,.89,.70,.70,.79,.79,.96]
 	for i in 8:
-		var p:Vector3=Shell.MOUNTS[i]
+		var p:Vector3=Shell.TRUCK_MOUNTS[i] if car.truck else Shell.MOUNTS[i]
+		var half:Vector3=Shell.TRUCK_EXTENTS[i] if car.truck else Shell.EXTENTS[i]
+		var mass:float=Shell.TRUCK_MASSES[i] if car.truck else Shell.MASSES[i]
 		var direction:=Vector3(.23*signf(p.x),.46,signf(p.z))
 		if i==2 or i==7: direction=Vector3(-.24,1.,0.)
 		var spin_axis:=Vector3(2.*signf(p.z),3.*signf(p.x),-4.2)
 		var rule:=Vector4(WORK[i],REACH[i],1.7,.63)
-		if not spec.part(p,Shell.EXTENTS[i],Shell.MASSES[i],TRAVEL[i],direction,.056,spin_axis,rule): return null
+		if car.truck: rule.x*=1.24
+		if not spec.part(p,half,mass,TRAVEL[i],direction,.056,spin_axis,rule): return null
 	for x:float in [1.32,-1.32]:
 		# The service brake can use its whole range without locking.
 		# Only the handbrake pulls the two rear wheels past this point.
 		var rear:=x<0.
 		var lock_start:=.65 if rear else 1.
-		for z:float in [-.82,.82]:
-			if track.offroad:
-				if not spec.roller(Vector3(x,.29,z),.405,.14,Vector4(185.,26.,1610.,.17),
+		for z:float in [-car.lateral,car.lateral]:
+			var hub:=Vector3(x,car.hub,z)
+			if car.truck:
+				# Wide low-pressure tread and long travel spread the axle load.
+				var grip:=2.52 if track.offroad else 1.86
+				if not spec.roller(hub,car.radius,car.width,Vector4(165.,26.,1510.,.205),
+					Vector4(.227,.258,29.,54.),Vector4(grip,20./(.64 if rear else 1.),.25,.65),
+					false,lock_start,.38*.29): return null
+			elif track.offroad:
+				if not spec.roller(hub,car.radius,car.width,Vector4(185.,26.,1610.,.17),
 					Vector4(.174,.215,29.,56.),Vector4(2.15,19./(.64 if rear else 1.),.25,.57),false,lock_start): return null
-			elif not spec.roller(Vector3(x,.355,z),.355,.13,Vector4(235.,25.,1800.,.119),
+			elif not spec.roller(hub,car.radius,car.width,Vector4(235.,25.,1800.,.119),
 				Vector4(.11,.13,36.,66.),Vector4(2.25,20./(.64 if rear else 1.),.25,.54),false,lock_start): return null
 	read(spec.state)
 	steer=0.
@@ -155,7 +176,7 @@ func read(data:PackedFloat32Array) -> void:
 		wet=maxf(wet,data[Rig.PATCH+4*i+2])
 		sink=maxf(sink,data[Rig.PATCH+4*i+3])
 	var q:=Quaternion(data[4],data[5],data[6],data[7]).normalized()
-	pose=Transform3D(Basis(q),Vector3(data[0],data[1],data[2])).translated_local(-COM)
+	pose=Transform3D(Basis(q),Vector3(data[0],data[1],data[2])).translated_local(-car.com)
 	velocity=Vector3(data[8],data[9],data[10])
 	angular=Vector3(data[12],data[13],data[14])
 	longitudinal=velocity.dot(pose.basis.x)
@@ -174,7 +195,7 @@ func flight(dt:float) -> void:
 	if not track.offroad: return
 	landed=maxf(0.,landed-dt)
 	var p:=pose.origin
-	air_gap=maxf(0.,p.y-track.field.sample(p.x,p.z).x-.115)
+	air_gap=maxf(0.,p.y-track.field.sample(p.x,p.z).x-car.lift)
 	if not supported and (air_time>0. or air_gap>.10) and pose.basis.y.y>.45:
 		if air_time==0.:
 			air_distance=0.
@@ -367,6 +388,8 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	var drive_accel:=15.-5.8*smoothstep(9.,44.,speed)
 	if track.tide: drive_accel=20.5-6.*smoothstep(12.,38.,speed)
 	elif track.offroad: drive_accel=1.23*(14.55-6.65*smoothstep(6.,37.,speed))
+	if car.truck:
+		drive_accel=24.-6.*smoothstep(14.,39.,speed) if track.offroad else 13.8-6.2*smoothstep(8.,36.,speed)
 	var acc:=gas*drive_accel
 	if boosting: acc+=11.
 	if reverse: acc=gas*8.2*(1.-smoothstep(5.,10.,speed))
@@ -389,9 +412,11 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	# Drag through the centre and roll stabilization from the anti-roll bar.
 	var mass:=rig[3]
 	var drag:=(.0043 if track.offroad else .0041)+.0014*rig[Rig.DAMAGE+28]+.001*(rig[Rig.DAMAGE+12]+rig[Rig.DAMAGE+16])
+	if car.truck: drag+=.0016
 	force=-velocity*mass*(.012+drag*speed)
 	var tilt:=pose.basis.y.cross(Vector3.UP)
 	torque=mass*(tilt*(18. if track.offroad else 21.)-angular.slide(Vector3.UP)*(2.3 if track.offroad else 1.55))
+	if car.truck: torque+=mass*(tilt*7.-angular.slide(Vector3.UP)*.9)
 	# The ribbon is a continuous guard rail. The two overhangs press
 	# against it independently, leaving space to rotate out of a corner.
 	if lane.z<5.0: return
@@ -402,10 +427,10 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 		var normal:Vector3=-signf(near.y)*track.right(near.x)
 		var rail:=Plane(normal,track.point(near.x)-normal*8.12)
 		var contact:=Physics.PlanarContact.plane(pose,Vector3.ZERO,mass,velocity,angular,
-			rail,Vector3.ZERO,Vector4(156.,12.,195.,.5),Vector2(1.65,.032),Vector2(.04,.042),arm,1.02)
+			rail,Vector3.ZERO,Vector4(156.,12.,195.,.5),Vector2(1.65,.032),Vector2(.04,.042),arm,car.half.z+.01)
 		if not contact: continue
 		var local:=pose.basis.inverse()*(arm-normal*.92)
-		local.y=.5
+		local.y=car.com.y
 		local.x=clampf(local.x,-2.12,2.12)
 		strike(local,contact)
 		force+=contact.force

@@ -141,15 +141,17 @@ func menu_events(r) -> void:
 	var frames:=PackedInt64Array()
 	var expected:int=r.level
 	var pace:int=r.difficulty
+	var truck:bool=r.truck
 	var initial=r.track
 	var stamp:int=r.world.tick
-	for i in 48:
-		var code:Key=[KEY_2,KEY_TAB,KEY_3,KEY_D,KEY_4,KEY_D,KEY_A,KEY_1][i%8]
+	for i in 60:
+		var code:Key=[KEY_2,KEY_TAB,KEY_3,KEY_E,KEY_D,KEY_4,KEY_D,KEY_A,KEY_Q,KEY_1][i%10]
 		if code==KEY_TAB: pace=(pace+1)%3
 		elif code==KEY_1: expected=0
 		elif code==KEY_2: expected=1
 		elif code==KEY_3: expected=2
 		elif code==KEY_4: expected=3
+		elif code==KEY_Q or code==KEY_E: truck=not truck
 		else: expected=posmod(expected+(1 if code==KEY_D else -1),r.RECORD.size())
 		var before:=Time.get_ticks_usec()
 		key(code,true)
@@ -157,7 +159,7 @@ func menu_events(r) -> void:
 		worst_us=maxi(worst_us,Time.get_ticks_usec()-before)
 		await RenderingServer.frame_post_draw
 		frames.append(Time.get_ticks_usec()-before)
-		check(r.mode==r.INTRO and r.level==expected and r.difficulty==pace,"Menu key lost")
+		check(r.mode==r.INTRO and r.level==expected and r.difficulty==pace and truck==r.truck,"Menu key lost")
 		check(r.track==initial and r.world.tick==stamp,"Selection touched simulation")
 		if failed: break
 	frames.sort()
@@ -199,6 +201,8 @@ func run(r,args:PackedStringArray) -> void:
 	var tide:="--tide" in args
 	var desert:="--desert" in args or sky or tide
 	var index:=3 if tide else (2 if sky else int(desert))
+	var truck:="--truck" in args
+	if truck: r.handle(KEY_E)
 	if "--bake-menu" in args:
 		r.hud.hide()
 		for option in range(index if tide or sky else 0,index+1 if tide or sky else r.RECORD.size()):
@@ -214,9 +218,11 @@ func run(r,args:PackedStringArray) -> void:
 			r.mode=r.INTRO
 			r.follow(0.)
 			for i in 5: await RenderingServer.frame_post_draw
-			capture("lineup%d"%r.level)
+			capture(("truck%d" if truck else "lineup%d")%r.level)
 		get_tree().quit(int(failed))
 		return
+	for i in 2:
+		check(r.hud.option_at(Vector2(949.+301.*i,675.))==r.Hud.CAR_FIRST+i,"Vehicle buttons")
 	var full_grid:="--all-regions" in args
 	r.world.benchmark_all=full_grid
 	for pace in [2,0,1]:
@@ -236,8 +242,23 @@ func run(r,args:PackedStringArray) -> void:
 	var tree:=get_tree()
 	for i in 4: await RenderingServer.frame_post_draw
 	capture("start")
-	check(r.level==index and r.mode==r.INTRO,"Select circuit")
+	if "--garage-swap" in args:
+		# Change model on a cached track, including a world at tick zero.
+		r.handle(KEY_Q)
+		await start_race(r)
+		var initial_track=r.track
+		var old_mass:float=r.driver.rig[3]
+		r.handle(KEY_ESCAPE)
+		r.handle(KEY_Q)
+		r.handle(KEY_E)
+		await start_race(r)
+		check(r.track==initial_track and r.driver.car.truck==truck and r.driver.rig[3]!=old_mass,"Cached course failed to switch vehicle")
+		r.handle(KEY_ESCAPE)
+		r.handle(KEY_Q)
+		print("Verified garage swap")
+	check(r.level==index and r.mode==r.INTRO and r.truck==truck,"Select circuit")
 	await start_race(r)
+	check(r.driver.car.truck==truck and r.rivals.trucks.count(true) in [1,2],"Vehicle selection or rival lineup")
 	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
 	check(r.freight.count>=60 and r.track.offroad==desert and r.track.tide==tide and r.track.stunt==sky and r.place==4,"Starting grid")
 	r.handle(KEY_ESCAPE)
@@ -251,6 +272,18 @@ func run(r,args:PackedStringArray) -> void:
 		await handling(r,args)
 		return
 	var sand_tested:=false
+	var ai_peak:=Vector3.ZERO
+	var ai_dry:=Vector3.ZERO
+	var ai_wet:=Vector3.ZERO
+	var ai_water:=Vector3.ZERO
+	var ai_count:=Vector3.ZERO
+	var ai_ford:=Vector3.ZERO
+	var timed:=false
+	var dry_samples:=0
+	var dry_sink:=0.
+	var dry_speed:=0.
+	var wet_samples:=0
+	var wet_speed:=0.
 	var lap_progress:=0.
 	var last_log:=0.
 	var first:=-1.
@@ -276,9 +309,9 @@ func run(r,args:PackedStringArray) -> void:
 		if r.test_live:
 			if frame==0: key(KEY_W,true)
 			if frame==98: key(KEY_D,true)
-			if frame==103: key(KEY_D,false)
-			if frame==104: key(KEY_A,true)
-			if frame==109: key(KEY_A,false)
+			if frame==(100 if truck else 103): key(KEY_D,false)
+			if frame==(101 if truck else 104): key(KEY_A,true)
+			if frame==(103 if truck else 109): key(KEY_A,false)
 			if frame==132: key(KEY_SHIFT,true)
 			if frame==151: key(KEY_SHIFT,false)
 			if r.travel<65.: cmd=r.pad()
@@ -303,6 +336,28 @@ func run(r,args:PackedStringArray) -> void:
 			break
 		var s:float=r.travel
 		var v:float=r.driver.speed
+		if tide:
+			if r.driver.grounded and s>25.:
+				if r.driver.wet>.18:
+					wet_samples+=1
+					wet_speed+=v
+				elif r.driver.wet<.01:
+					dry_samples+=1
+					dry_sink+=r.driver.sink
+					dry_speed+=v
+			if not timed and s>=45.:
+				timed=true
+				print("First climb truck=",r.truck," time=",r.elapsed," v=",v," sink=",max_sink)
+			for i in 3:
+				var reading:Vector3=r.rivals.telemetry(i)
+				ai_peak[i]=maxf(ai_peak[i],reading.y)
+				if reading.z>.18:
+					ai_ford[i]+=1
+					ai_water[i]=maxf(ai_water[i],reading.y)
+					ai_wet[i]+=reading.x
+				elif reading.z<.01 and r.rivals.progress[i]>25.:
+					ai_count[i]+=1
+					ai_dry[i]+=reading.x
 		if desert:
 			var station:float=r.driver.lane.x
 			if previous_air>.18 and r.driver.air_time==0.:
@@ -341,7 +396,7 @@ func run(r,args:PackedStringArray) -> void:
 			for part in 8:
 				var k:int=r.driver.Rig.PART+16*part
 				if r.driver.rig[k+3]>0.: total+=r.driver.rig[k+11]
-			check(absf(total-r.driver.KG)<.005,"Release lost mass")
+			check(absf(total-r.driver.car.kg)<.005,"Release lost mass")
 			lost=r.driver.detached
 			print("Part release at ",s," m, remaining kg=",r.driver.rig[3]," lost=",lost)
 			capture("damage")
@@ -408,6 +463,13 @@ func run(r,args:PackedStringArray) -> void:
 	print("Run frames=",frame," time=",r.elapsed," max_speed=",peak," max_offset=",worst,
 		" contacts=",r.freight.smashed," resets=",r.resets," first=",first," rank=",r.place," laps=",r.times," materials=",r.materials_hit)
 	print("Depth=",max_wet," sink=",max_sink," deltaY=",max_height-min_height," crush=",r.driver.crush," wear=",r.driver.rig.slice(320,352))
+	if tide:
+		print("Player truck=",truck," dry m/s=",dry_speed/maxi(1,dry_samples)," wet m/s=",wet_speed/maxi(1,wet_samples)," dry sink mm=",1000.*dry_sink/maxi(1,dry_samples))
+		print("Rival impulses Ns=",r.rivals.impulse," peak m/s²=",ai_peak," wet peak=",ai_water)
+		print("Rival dry m/s=",ai_dry/ai_count.max(Vector3.ONE)," wet m/s=",ai_wet/ai_ford.max(Vector3.ONE))
+		for value in r.rivals.impulse: check(value>1.,"Missing rival particle response")
+		if not (film or short_run or r.test_live):
+			check(ai_ford[ai_ford.min_axis_index()]>0. and ai_water[ai_water.min_axis_index()]>1.,"Rivals did not feel water drag")
 	if desert:
 		print("Probe jump landings=",flights)
 		print("Active ID peak=",r.world.peak," of ",r.world.bed.positions.size())
@@ -459,6 +521,6 @@ func run(r,args:PackedStringArray) -> void:
 	check(r.level!=index and r.track.offroad==desert,"Preview should leave the current world alone")
 	if r.test_live:
 		await start_race(r)
-		check(r.track.offroad!=desert,"Switch level after race")
+		check(r.track.offroad!=desert and r.driver.car.truck==truck,"Switch level after race")
 	if not failed: print("Verified SomeCar race")
 	tree.quit(int(failed))

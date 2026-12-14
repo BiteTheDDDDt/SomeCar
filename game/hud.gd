@@ -17,11 +17,21 @@ const TITLES:=["PORTO SOLE","OASIS RALLY","SKY FALLS","DUNE TIDE"]
 const DETAILS:=["公路 · 薄沙","沙丘 · 涉水 · 跳坡","大跳台 · 瀑布","全沙路面 · 冲坡 · 涉水"]
 const ACCENTS:=[ICE,FIRE,LIME,TIDE]
 const PREVIEW:=[preload("../art/lineup0.png"),preload("../art/lineup1.png"),preload("../art/lineup2.png"),preload("../art/lineup3.png")]
+const TRUCK_PREVIEW:=[preload("../art/truck0.png"),preload("../art/truck1.png"),preload("../art/truck2.png"),preload("../art/truck3.png")]
+const CARS:=["疾风 GT","荒原 4×4"]
+const TRAITS:=["低底盘 · 高速灵活","大轮高底盘 · 沙地快"]
+const CAR_TINT:=[ICE,GOLD]
+const CAR_X:=804.
+const CAR_Y:=631.
+const CAR_STEP:=301.
+const CAR_WIDTH:=290.
+const CAR_HEIGHT:=88.
 const CARD_TOP:=183.
 const CARD_HEIGHT:=65.
 const CARD_STEP:=71.
 const PACE_FIRST:=4
 const START_BUTTON:=PACE_FIRST+3
+const CAR_FIRST:=START_BUTTON+1
 const LOAD_TEXT:=["准备比赛","生成地形","铺设赛道","车辆就位","启动模拟"]
 var lengths:=PackedFloat32Array()
 var heavy:=SystemFont.new()
@@ -230,10 +240,56 @@ func option_at(p:Vector2) -> int:
 		if Rect2(46.,CARD_TOP+CARD_STEP*i,439.,CARD_HEIGHT).has_point(p): return i
 	for i in PACE.size():
 		if Rect2(171.+106.*i,476.,102.,42.).has_point(p): return PACE_FIRST+i
+	if p.y>=CAR_Y and p.y<CAR_Y+CAR_HEIGHT:
+		var edge:=(CAR_Y+CAR_HEIGHT-p.y)*.13
+		for i in CARS.size():
+			var x:=p.x-CAR_X-CAR_STEP*i-edge
+			if x>=0. and x<CAR_WIDTH-CAR_HEIGHT*.13: return CAR_FIRST+i
 	return START_BUTTON if Rect2(47.,544.,430.,66.).has_point(p) else -1
 
+func car_icon(origin:Vector2,truck:bool,ink:Color,cutout:Color) -> void:
+	draw_set_transform(origin)
+	if truck:
+		draw_colored_polygon(PackedVector2Array([Vector2(0,16),Vector2(26,16),Vector2(28,3),
+			Vector2(52,3),Vector2(64,16),Vector2(83,18),Vector2(86,29),Vector2(0,29)]),ink)
+		draw_colored_polygon(PackedVector2Array([Vector2(32,7),Vector2(50,7),Vector2(58,16),Vector2(32,16)]),cutout)
+		draw_line(Vector2(5,16),Vector2(26,5),ink,3.,true)
+	else:
+		draw_colored_polygon(PackedVector2Array([Vector2(0,23),Vector2(29,11),Vector2(49,11),
+			Vector2(65,22),Vector2(83,25),Vector2(86,34),Vector2(0,34)]),ink)
+		draw_colored_polygon(PackedVector2Array([Vector2(18,22),Vector2(30,14),Vector2(48,14),Vector2(59,22)]),cutout)
+		draw_line(Vector2(1,18),Vector2(14,18),ink,3.)
+		draw_line(Vector2(8,18),Vector2(8,24),ink,3.)
+	draw_line(Vector2(40,6 if truck else 13),Vector2(40,24),ink,3.)
+	for x in [17,68]:
+		var p:=Vector2(x,30 if truck else 33)
+		var radius:=10. if truck else 7.
+		draw_circle(p,radius+2.,cutout,true,-1.,true)
+		draw_circle(p,radius,ink,true,-1.,true)
+		draw_circle(p,3.,cutout,true,-1.,true)
+	draw_set_transform(Vector2.ZERO)
+
+func garage() -> void:
+	banner(603,CAR_Y,191,CAR_HEIGHT,DARK,.13)
+	words(702,669,"选择车辆",25,MILK,heavy,true)
+	words(698,700,"Q   /   E    切换",17,LIGHT,plain,true)
+	for i in CARS.size():
+		var x:=CAR_X+i*CAR_STEP
+		var selected:=i==int(race.truck)
+		var bg:Color=CAR_TINT[i] if selected else DARK
+		var ink:=DARK if selected else MILK
+		banner(x,CAR_Y,CAR_WIDTH,CAR_HEIGHT,bg,.13)
+		car_icon(Vector2(x+22,653),i==1,ink,bg)
+		words(x+126,669,CARS[i],25,ink,heavy)
+		words(x+120,699,TRAITS[i],16,ink if selected else LIGHT)
+		if selected:
+			draw_polyline(PackedVector2Array([Vector2(x+242,659),Vector2(x+248,665),Vector2(x+260,651)]),DARK,4.,true)
+
 func start() -> void:
-	draw_texture_rect(PREVIEW[race.level],Rect2(0,0,1440,810),false)
+	# Each car and course pair has a still from the game. Changing either
+	# selection leaves the previous world asleep until the player confirms.
+	var photos:=TRUCK_PREVIEW if race.truck else PREVIEW
+	draw_texture_rect(photos[race.level],Rect2(0,0,1440,810),false)
 	for i in 150:
 		var alpha:=.94*(1.-smoothstep(14.,149.,float(i)))
 		draw_rect(Rect2(5.*i,0.,5.,810.),Color(.016,.05,.095,alpha))
@@ -274,7 +330,7 @@ func start() -> void:
 		words(73,586,"ENTER",23,DARK,heavy)
 		words(222,587,"开始比赛",26,DARK,heavy)
 		words(430,587,"›",34,DARK,heavy)
-	words(56,645,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(lengths[race.level]*3./1000.),18,MILK)
+	words(56,645,"3 圈    /    全程 %.2f km    /    3 名对手随机选车"%(lengths[race.level]*3./1000.),18,MILK)
 	if tidal:
 		words(56,682,"全程松沙铺底，冲上 4 座沙丘，穿过 3 片宽浅滩",18,TIDE)
 	else:
@@ -283,6 +339,7 @@ func start() -> void:
 	if race.best>0.:
 		banner(1120,39,278,49,DARK2)
 		words(1146,71,"个人最快   "+timer(race.best),21,LIME)
+	garage()
 	controls()
 
 func panel(finished:bool) -> void:
@@ -306,13 +363,27 @@ func panel(finished:bool) -> void:
 	if not finished: controls()
 
 func readings() -> void:
+	draw_rect(Rect2(1056,126,348,149),DARK)
+	draw_rect(Rect2(1056,126,348,3),CAR_TINT[int(race.truck)])
+	words(1075,157,"对手车型",16,MILK,heavy)
+	words(1194,157,"km/h",15,LIGHT,plain,true)
+	words(1276,157,"沙水减速 m/s²",13,LIGHT,plain,true)
+	words(1362,157,"水深 cm",15,LIGHT,plain,true)
+	for i in 3:
+		var y:=190.+33.*i
+		var state:Vector3=race.rivals.telemetry(i)
+		draw_circle(Vector2(1073,y-6.),5.,race.rivals.colors[i],true,-1.,true)
+		words(1087,y,CARS[int(race.rivals.trucks[i])],16,MILK)
+		words(1194,y,"%d"%roundi(state.x*3.6),18,MILK,digital,true)
+		words(1276,y,"%.1f"%state.y,18,GOLD if state.y>.1 else LIGHT,digital,true)
+		words(1362,y,"%d"%roundi(state.z*100.),18,ICE if state.z>.005 else LIGHT,digital,true)
 	var n=race.world
 	var h:=344. if not n.bed.is_empty() else 174.
 	draw_rect(Rect2(37,165,298,h),DARK)
 	draw_rect(Rect2(37,165,298,3),ICE)
 	words(54,196,"SOMEVOXEL   /   GPU",18,ICE,heavy)
 	words(276,196,"侧滑 %d°"%roundi(absf(rad_to_deg(car.slip_angle))),15,LIGHT,plain,true)
-	words(54,226,"车体     720 Hz        %.1f kg"%car.rig[3],17,MILK)
+	words(54,226,"%s     720 Hz     %.1f kg"%[CARS[int(race.truck)],car.rig[3]],17,MILK)
 	words(54,254,"压溃     %d mm     脱落   %d / 8"%[roundi(car.crush*1000.),car.detached],17,LIGHT)
 	words(54,281,"四轮载荷     左前  右前  左后  右后",15,LIME)
 	var loads:=""
