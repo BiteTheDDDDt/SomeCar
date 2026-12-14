@@ -171,8 +171,8 @@ func frame_camera(r,overlay:Broadcast) -> void:
 	overlay.detail=true
 
 func drive(r) -> void:
-	# The coast's first right-hander uses the keyboard steering assist,
-	# throttle and handbrake. Hand the wheel back after the catch.
+	# On the first right-hander, hold throttle and handbrake through a
+	# brief countersteer, then release for a burst before resuming pursuit.
 	if circuit==0 and r.travel>=101.:
 		if drift_start<0.: drift_start=r.elapsed
 		var age:float=r.elapsed-drift_start

@@ -41,7 +41,7 @@ var rail_timer:=0.
 var turn_sign:=0
 var corner_speed:=0.
 var brake_zone:=false
-var assists:=true
+var assists:=false
 var boundary_hits:=0
 var slip_angle:=0.
 var drifting:=false
@@ -62,11 +62,14 @@ var _entry:=0.
 var _direction:=0.
 var _rear_pressure:=0.
 var _overspeed:=0.
-var _catching:=false
+var drift_charge:=0.
+var drift_tier:=0
+var tier_flash:=0.
+var burst_time:=0.
+var burst_duration:=0.
 var _held_slide:=false
-var _counter_time:=0.
+var _dry_time:=0.
 var _float_time:=0.
-var _drift_rails:=0
 
 func _init(t,truck:=false) -> void:
 	track=t
@@ -144,9 +147,13 @@ func setup(s:=0.,offset:=0.) -> Rig:
 	_rear_pressure=0.
 	_overspeed=0.
 	rear_spin=0.
-	_catching=false
+	drift_charge=0.
+	drift_tier=0
+	tier_flash=0.
+	burst_time=0.
+	burst_duration=0.
 	_held_slide=false
-	_counter_time=0.
+	_dry_time=0.
 	_float_time=0.
 	air_time=0.
 	air_distance=0.
@@ -278,70 +285,88 @@ func pilot() -> Vector4:
 func max_steer() -> float:
 	return clampf(1.65*atan(2.64*20./maxf(speed*speed,1.)),.061,.56)
 
-# The handbrake starts the rotation. Release it while the driver is
-# still holding the drift button so the driven tyres can spin up.
-func _slide(dt:float,axis:float,pull:bool) -> void:
+# Count only real, loaded slip. Keep the reward independent of tank capacity.
+func _charge_slide(dt:float,angle:float,gas:float) -> void:
+	drift_distance+=speed*dt
+	var rate:=lerpf(.74,1.96,smoothstep(.11,.62,angle))*lerpf(.65,1.,smoothstep(5.,23.,speed))
+	# A short flick earns the first shot. The next two need a sustained arc.
+	if drift_tier==0: rate*=6.5
+	var limit:=minf(3.,drift_distance/3.)
+	drift_charge=minf(limit,drift_charge+dt*rate*lerpf(.28,1.,gas))
+	if floori(drift_charge)>drift_tier:
+		drift_tier=floori(drift_charge)
+		tier_flash=.32
+
+func _end_slide(clean:bool,gas:float) -> void:
+	_direction=0.
+	if not drifting: return
+	drifting=false
+	if clean and grounded and drift_distance>=3.:
+		drift_reward=minf(1.-nitro,minf(.48,.009*drift_distance+.036*drift_tier))
+		nitro+=drift_reward
+		reward_time=1.45
+		if drift_tier>0 and gas>.15:
+			burst_duration=.46+.31*drift_tier
+			burst_time=burst_duration
+			return
+	drift_charge=0.
+	drift_tier=0
+	tier_flash=0.
+
+func _slide(dt:float,axis:float,pull:bool,gas:float,brake:float,impact:bool) -> void:
+	tier_flash=maxf(0.,tier_flash-dt)
 	reward_time=maxf(0.,reward_time-dt)
-	# Bridge a brief hop without counting unsupported travel as drifting.
-	const AIR_GRACE:=.48
+	burst_time=maxf(0.,burst_time-dt)
+	var blocked:=brake>.05 or longitudinal<4. or impact
+	if blocked or pull or gas<=.15: burst_time=0.
 	_float_time=0. if supported else _float_time+dt
 	if not pull: _held_slide=false
-	if pull and _direction==0. and not _catching and grounded and longitudinal>8. and absf(axis)>.2:
+	if pull and not blocked and not _held_slide and grounded and longitudinal>8. and absf(axis)>.2:
 		_direction=signf(axis)
-		_counter_time=0.
-		_entry=.22 if _held_slide and slip_angle*_direction>.112 else 0.
+		_entry=0.
 		_held_slide=true
-		_drift_rails=boundary_hits
-	if _direction!=0.:
-		_entry+=dt
-		# A quick correction trims the angle. Sustained opposite lock
-		# catches the slide before a direction change can start.
-		_counter_time=_counter_time+dt if axis*_direction<-.2 else 0.
-		if not pull or _counter_time>=.24 or longitudinal<5. or _float_time>AIR_GRACE or absf(slip_angle)>1.2 or _drift_rails!=boundary_hits:
-			_direction=0.
-			_catching=true
+		_dry_time=0.
 	var pressure:=0.
 	if _direction!=0.:
-		pressure=1.-smoothstep(.16,.22,_entry)
-		if not drifting and grounded and _entry>.05 and slip_angle*_direction>.112:
-			drifting=true
-			drift_distance=0.
-			reward_time=0.
-	elif pull and not _held_slide and not _catching:
+		_entry+=dt
+		var angle:=absf(slip_angle)
+		var lost:=blocked or _float_time>.48 or angle>1.2
+		if not pull or lost:
+			_end_slide(not lost,gas)
+		else:
+			pressure=1.-smoothstep(.145,.19,_entry)
+			if axis*_direction<-.1 and (not drifting or slip_angle*_direction<-.11):
+				_direction=-_direction
+			if not drifting and grounded and _entry>.05 and slip_angle*_direction>.103:
+				drifting=true
+				drift_distance=0.
+				drift_charge=0.
+				drift_tier=0
+				burst_duration=0.
+				drift_reward=0.
+				reward_time=0.
+			if drifting and grounded and angle>.09 and longitudinal>5.:
+				_dry_time=0.
+				_charge_slide(dt,angle,gas)
+			elif grounded:
+				_dry_time+=dt
+				if _dry_time>(.45 if drifting else .95): _end_slide(false,gas)
+	elif pull and not _held_slide:
 		pressure=1.
-	_rear_pressure=move_toward(_rear_pressure,pressure,dt*18.)
-	if drifting and grounded and absf(slip_angle)>.085 and longitudinal>4.:
-		drift_distance+=speed*dt
-	if _catching and (absf(slip_angle)<.063 or longitudinal<4. or _float_time>AIR_GRACE):
-		_catching=false
-		if drifting and grounded and longitudinal>4. and drift_distance>=3. and boundary_hits==_drift_rails:
-			drift_reward=minf(1.-nitro,minf(.38,.011*drift_distance))
-			nitro+=drift_reward
-			reward_time=1.35
-		drifting=false
-
-# As yaw builds, progressively restore rear grip. Keep steering available
-# throughout the recovery so a held slide can resume without a new pull.
-func _slide_limit() -> float:
-	var angle:=slip_angle*_direction+.075*maxf(0.,angular.y*_direction)
-	return 1.-smoothstep(.55,.76,angle)
+	_rear_pressure=move_toward(_rear_pressure,pressure,dt*20.)
 
 func _rack(dt:float,axis:float) -> float:
-	# An initial tap makes a small correction. Release and reversal are
-	# faster than winding on lock. Never steer towards a hidden racing line.
 	var fast:=smoothstep(26.,44.,speed)
-	var rate:=8.5 if absf(axis)<.05 or axis*_turn<0. else lerpf(4.7,3.8,fast)
+	var rate:=9.5 if absf(axis)<.05 or axis*_turn<0. else lerpf(5.,4.,fast)
+	if _direction!=0. and (axis*_turn<0. or axis*_direction<0.): rate=21.
 	_turn=move_toward(_turn,axis,rate*dt)
 	var limit:=clampf(atan2(2.64*(16. if track.offroad else 18.5),maxf(1.,speed*speed)),.018,.54)
+	if _direction!=0.:
+		limit=clampf(2.64/maxf(12.,speed),.065,.25)
+		if _turn*_direction<0.: limit=maxf(limit,.34)
+		else: limit=lerpf(.31,limit,smoothstep(.05,.115,_entry))
 	var target:=limit*_turn
-	if _direction!=0. or _catching:
-		var lead:=clampf(.208*pow(24./maxf(12.,speed),.42),.14,.225)
-		var intent:=_direction*lead*(.60+.40*_turn*_direction)
-		intent-=_direction*(.115*smoothstep(.29,.58,_direction*slip_angle)+.025*smoothstep(27.,40.,speed))
-		var correcting:=_catching or _counter_time>0.
-		intent=0. if correcting else intent*_slide_limit()
-		target=clampf(intent-1.03*slip_angle-(.13 if correcting else .09)*angular.y,-.73,.73)
-	elif assists and longitudinal>5. and absf(slip_angle)>.07:
+	if assists and _direction==0. and burst_time<=0. and longitudinal>5. and absf(slip_angle)>.07:
 		target-=clampf(slip_angle*.42,-.18,.18)*smoothstep(.07,.22,absf(slip_angle))
 	return target
 
@@ -355,7 +380,7 @@ func _transmission(dt:float) -> void:
 		while gear<SHIFT_SPEED.size() and rolling>SHIFT_SPEED[gear-1]: gear+=1
 		while gear>1 and rolling<SHIFT_SPEED[gear-2]-1.45: gear-=1
 	var redline:float=SHIFT_SPEED[maxi(0,gear-1)]
-	var revs:=960.+6680.*rolling/redline+510.*throttle
+	var revs:=960.+6680.*rolling/redline+510.*throttle+1950.*smoothstep(0.,6.,_overspeed)
 	rpm=lerpf(rpm,clampf(revs,950.,8250.),1.-exp(-dt*11.))
 
 func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
@@ -364,7 +389,8 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	rail_timer=maxf(0.,rail_timer-dt)
 	var f:=pose.basis.x.slide(Vector3.UP).normalized()
 	var side:=f.cross(Vector3.UP)
-	_slide(dt,input.x,handbrake)
+	var impact:=_chassis(f)
+	_slide(dt,input.x,handbrake,input.y,input.z,impact)
 	var target:=input.x*max_steer() if autonomous else _rack(dt,input.x)
 	steer=lerpf(steer,target,1.-exp(-dt*(22. if autonomous else 26.)))
 	var gas:=input.y
@@ -379,8 +405,10 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 		stop=0.
 	if longitudinal< -1. and input.y>.1: stop=1.
 	if handbrake and _direction==0. and not _held_slide: gas=0.
-	boosting=input.w>.1 and nitro>.005 and input.y>.15 and stop<.05 and gas>.15 and not handbrake
-	nitro=clampf(nitro+dt*(-.37 if boosting else .024),0.,1.)
+	var kick:=burst_time>0.
+	var manual:=not kick and input.w>.1 and nitro>.005 and input.y>.15 and stop<.05 and gas>.15 and not handbrake
+	boosting=manual or kick
+	nitro=clampf(nitro+dt*(-.37 if manual else .024),0.,1.)
 	throttle=absf(gas)
 	braking=stop>.05 or reverse or _rear_pressure>.1
 	# Carry power farther into the upper gears. Keep a softer map on
@@ -391,24 +419,35 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	if car.truck:
 		drive_accel=24.-6.*smoothstep(14.,39.,speed) if track.offroad else 13.8-6.2*smoothstep(8.,36.,speed)
 	var acc:=gas*drive_accel
-	if boosting: acc+=11.
+	if _direction!=0.: acc+=gas*lerpf(-5.,6.,smoothstep(.28,.58,absf(slip_angle)))
+	if manual: acc+=11.
+	if kick:
+		acc+=11.
+		# The exhaust jet pushes along the chassis through the centre of
+		# mass, even when the tyres are already at their grip limit.
+		var thrust:=(6.+4.*drift_tier)*(1.-smoothstep(.10,.38,burst_duration-burst_time))
+		force+=pose.basis.x*(rig[3]*thrust)
 	if reverse: acc=gas*8.2*(1.-smoothstep(5.,10.,speed))
 	var bend:=rig[Rig.DAMAGE]-rig[Rig.DAMAGE+4]
 	acc*=1.-.085*rig[Rig.DAMAGE+8]-.05*clampf(crush/.46,0.,1.)
-	# Command slip speed at the rear contact patches, not a body yaw
-	# impulse. The solver limits the resulting push by drive and load.
+	# Powered slip is resolved by the four contact patches. Keep drive at
+	# both axles so countersteering remains a choice for the player.
 	var power:=0.
-	if _direction!=0. and _counter_time==0. and _rear_pressure==0. and stop==0. and gas>0.:
-		var angle:=slip_angle*_direction
-		power=speed*gas*lerpf(.42,.31,smoothstep(.43,.60,angle))*_slide_limit()
-	_overspeed=move_toward(_overspeed,power,dt*(144. if power>0. else 320.))
-	var front_drive:=acc*lerpf(1.,.78,smoothstep(0.,3.,_overspeed))
-	var u:=Vector4(steer+.003*bend,front_drive,stop,0.)
-	var v:=Vector4(0.,acc*(1.-smoothstep(0.,.65,_rear_pressure)),maxf(_rear_pressure,.64*stop),_overspeed)
+	if _direction!=0. and _rear_pressure==0. and stop==0. and gas>0.:
+		power=speed*gas*(.63 if car.truck else .65)
+	if kick:
+		power=gas*speed*.49*smoothstep(.035,.16,absf(slip_angle))
+	_overspeed=move_toward(_overspeed,power,dt*(130. if power>0. else 68.))
+	var split:=.852 if car.truck else .864
+	var u:=Vector4(steer+.003*bend,acc,stop,_overspeed*(3.25 if kick else split))
+	var counter:=smoothstep(.25,.92,-_turn*signf(slip_angle)) if drifting or kick else 0.
+	var v:=Vector4(0.,acc*(1.-smoothstep(0.,.65,_rear_pressure)),maxf(_rear_pressure,.64*stop),_overspeed*(1.-counter))
 	controls=PackedVector4Array([u,u,v,v])
 	var slip:float=absf(side.dot(velocity))
 	skid=clampf((slip-.45)*.48+_rear_pressure*.62+absf(angular.y)*speed*.012,0.,1.)*smoothstep(2.,10.,speed) if grounded else 0.
 	_transmission(dt)
+
+func _chassis(f:Vector3) -> bool:
 	# Drag through the centre and roll stabilization from the anti-roll bar.
 	var mass:=rig[3]
 	var drag:=(.0043 if track.offroad else .0041)+.0014*rig[Rig.DAMAGE+28]+.001*(rig[Rig.DAMAGE+12]+rig[Rig.DAMAGE+16])
@@ -419,7 +458,7 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	if car.truck: torque+=mass*(tilt*7.-angular.slide(Vector3.UP)*.9)
 	# The ribbon is a continuous guard rail. The two overhangs press
 	# against it independently, leaving space to rotate out of a corner.
-	if lane.z<5.0: return
+	if lane.z<5.0: return false
 	var impact:=0.
 	for axle:float in [-1.72,1.72]:
 		var arm:=f*axle
@@ -439,3 +478,4 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	if impact>2. and rail_timer<=0.:
 		boundary_hits+=1
 		rail_timer=.32
+	return impact>2.

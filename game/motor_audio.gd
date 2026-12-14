@@ -5,13 +5,16 @@ extends Node
 const RATE := 22050
 const REF_RPM := 3300.0
 const LOOP_SIZE := 17640 # 44 crank turns at 3300 rpm
-enum { MOTOR, INTAKE, ROAD, TYRES, TURBO, GRAVEL, FORD, CUE, RIP, FIRST_HIT }
+enum { MOTOR, INTAKE, ROAD, TYRES, TURBO, GRAVEL, FORD, CUE, RIP, BITE, CHARGE, JET, FIRST_HIT }
 const HIT_VOICES := 3
 static var _loops: Array[AudioStreamWAV] = []
 static var _hits: Array[AudioStreamWAV] = []
 static var _lights: Array[AudioStreamWAV] = []
 static var _victory: AudioStreamWAV
 static var _tear_clip: AudioStreamWAV
+static var _bite_clip: AudioStreamWAV
+static var _charge_clips: Array[AudioStreamWAV] = []
+static var _jet_clip: AudioStreamWAV
 
 class Voice:
 	var player: AudioStreamPlayer
@@ -30,6 +33,11 @@ var _throttle := 0.0
 var _revs := 900.0
 var _slip := 0.0
 var _spool := 0.0
+var _sliding := false
+var _charge := 0.0
+var _burst := 0.0
+var _bite_time := 0.0
+var _slide_mix := 0.0
 var _next_hit := 0
 var _cooldown := 0.0
 var _last_weight := 0.0
@@ -51,6 +59,9 @@ func build(offline := false) -> void:
 		_lights.assign([_chime(false),_chime(true)])
 		_victory = _fanfare()
 		_tear_clip = _panel_tear()
+		_bite_clip = _breakaway()
+		for i in 3: _charge_clips.append(_charge_step(i))
+		_jet_clip = _jet()
 	for i in FIRST_HIT + HIT_VOICES:
 		var voice := Voice.new()
 		_voices.append(voice)
@@ -110,12 +121,43 @@ func tear(intensity: float) -> void:
 	_start(RIP,_tear_clip,.38*sqrt(strength),pitch)
 
 func beep(go: bool) -> void:
+	if not go: _reset_drift()
 	if not _paused and not _muted and not _voices.is_empty():
 		_start(CUE,_lights[int(go)],.21,1.)
 
 func finish() -> void:
+	_reset_drift()
 	if not _paused and not _muted and not _voices.is_empty():
 		_start(CUE,_victory,.29,1.)
+
+func _reset_drift() -> void:
+	_sliding = false
+	_charge = 0.
+	_burst = 0.
+	_bite_time = 0.
+	_slide_mix = 0.
+	if _voices.is_empty(): return
+	for channel in range(BITE,FIRST_HIT):
+		if not _offline: _voices[channel].player.stop()
+		_voices[channel].clip = null
+
+## Read once before update(). Track transitions even when muted so that
+## restoring the volume cannot replay a reward from an earlier frame.
+func drift(active: bool, charge: float, burst: float) -> void:
+	if _paused or _voices.is_empty(): return
+	charge = clampf(charge,0.,3.)
+	var tier := floori(charge)
+	if not _muted:
+		if active and not _sliding and _bite_time<=0.:
+			_bite_time = .32
+			_start(BITE,_bite_clip,.22-.09*_sand-.13*_water,1.-.12*_sand)
+		if active and tier>floori(_charge):
+			_start(CHARGE,_charge_clips[tier-1],.22+.024*tier,1.)
+		if burst>0. and _burst<=0.:
+			_start(JET,_jet_clip,.29+.043*tier,.91+.048*tier)
+	_sliding = active
+	_charge = charge if active else 0.
+	_burst = burst
 
 func _drive(index: int, gain: float, pitch: float) -> void:
 	var v := _voices[index]
@@ -128,10 +170,13 @@ func update(delta: float, rpm: float, throttle: float, skid: float, boost: bool,
 	if not _paused:
 		_cooldown -= delta
 		_tear_time -= delta
+		_bite_time -= delta
+		_slide_mix = lerpf(_slide_mix,float(_sliding),1.-exp(-18.*delta))
 		_revs = lerpf(_revs,clampf(rpm,750.,9200.),1.-exp(-24.*delta))
 		_throttle = lerpf(_throttle,clampf(throttle,0.,1.),1.-exp(-17.*delta))
 		_slip = lerpf(_slip,clampf(skid,0.,1.),1.-exp(-25.*delta))
-		_spool = lerpf(_spool,float(boost),1.-exp((-10. if boost else -5.)*delta))
+		var jet := boost or _burst>0.
+		_spool = lerpf(_spool,float(jet),1.-exp((-10. if jet else -5.)*delta))
 		var pace := clampf(absf(speed)/45.,0.,1.)
 		var wheelspin := smoothstep(.16,8.,_road_input.z)
 		var moving := sqrt(clampf(1.43*pace+.21*wheelspin,0.,1.))
@@ -143,8 +188,9 @@ func update(delta: float, rpm: float, throttle: float, skid: float, boost: bool,
 		_drive(MOTOR,.081+.054*_revs/8500.+.060*_throttle,pitch)
 		_drive(INTAKE,.018+.126*_throttle,pitch)
 		_drive(ROAD,(.092*sqrt(pace)+.066*pace*pace)*(.38+.62*paved),.53+pace*1.05)
-		_drive(TYRES,.144*_slip*(.12+.88*paved),.75+.27*pace+.11*_slip)
-		_drive(TURBO,.136*_spool,.70+.34*_spool+.21*pace)
+		var squeal := (.144+.058*_slide_mix)*_slip*(.12+.88*paved)
+		_drive(TYRES,squeal,.75+.27*pace+.11*_slip+.041*_charge)
+		_drive(TURBO,(.136+.056*smoothstep(0.,.18,_burst))*_spool,.70+.34*_spool+.21*pace)
 		_drive(GRAVEL,(.164+.101*wheelspin)*moving*_sand,.71+.62*pace+.19*wheelspin)
 		_drive(FORD,.30*moving*_water,.67+.46*pace+.11*wheelspin)
 	if _offline: _capture(delta)
@@ -278,6 +324,49 @@ static func _bake_drive() -> void:
 			layers[GRAVEL][slot] += tap*level*exp(-363.*t)
 			layers[FORD][slot] += .51*level*sin(TAU*hz*t*(.68+14.*t))*exp(-229.*t)
 	for layer in layers: _loops.append(_pcm(layer,true))
+
+static func _breakaway() -> AudioStreamWAV:
+	var data := PackedFloat32Array()
+	data.resize(roundi(RATE*.23))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 379
+	var tread := 0.
+	for i in data.size():
+		var t := float(i)/RATE
+		tread = lerpf(tread,rng.randf_range(-1.,1.),.44)
+		# Chirp climbs from the initial scrub into the sustained tyre loop.
+		var ph := TAU*(894.*t-13.*(1.-exp(-24.*t)))+1.6*sin(119.*t)+.55*tread
+		var env := smoothstep(0.,.005,t)*(1.-smoothstep(.034,.225,t))
+		data[i] = env*(.57*sin(ph)+.21*sin(1.48*ph)+.86*tread)
+	return _pcm(data)
+
+static func _charge_step(tier: int) -> AudioStreamWAV:
+	# Successive notes outline the same D major chord as the finish cue.
+	var data := PackedFloat32Array()
+	data.resize(roundi(RATE*.37))
+	var hz: float = [587.33,739.99,880.][tier]
+	_note(data,0.,hz*.75,.59,.113)
+	_note(data,.048,hz,.83,.202)
+	if tier==2: _note(data,.113,1174.66,.51,.248)
+	return _pcm(data)
+
+static func _jet() -> AudioStreamWAV:
+	var data := PackedFloat32Array()
+	data.resize(roundi(RATE*.52))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8321
+	var mid := 0.
+	var low := 0.
+	for i in data.size():
+		var t := float(i)/RATE
+		mid = lerpf(mid,rng.randf_range(-1.,1.),.56)
+		low = lerpf(low,mid,.093)
+		var kick := sin(TAU*(61.*t+4.2*(1.-exp(-35.*t))))*exp(-14.*t)
+		var whistle := sin(TAU*(318.*t+66.*(1.-exp(-13.*t))))
+		var valve := smoothstep(.012,.042,t)*exp(-6.9*t)
+		var jet := 1.2*kick+1.95*low*exp(-8.*t)+valve*(.29*whistle+1.91*(mid-low))
+		data[i] = smoothstep(0.,.002,t)*(1.-smoothstep(.32,.51,t))*jet
+	return _pcm(data)
 
 static func _panel_tear() -> AudioStreamWAV:
 	var data := PackedFloat32Array()

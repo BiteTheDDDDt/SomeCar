@@ -25,7 +25,7 @@ var _records:=PackedFloat32Array([0.,0.,0.,0.,0.,0.,0.,0.])
 var _lineup:=0
 var _loaded:=-1
 var _worker:=Thread.new()
-var _assist:=true
+var _assist:=false
 var track:Track
 var driver:Driver
 var world:=preload("race_world.gd").new()
@@ -46,6 +46,7 @@ var cam_dir:=Vector3.RIGHT
 var camera_seed:=true
 var camera_speed:=0.
 var camera_boost:=0.
+var camera_slide:=0.
 var camera_lift:=0.
 var shake:=0.
 var elapsed:=0.
@@ -398,6 +399,7 @@ func show_player() -> void:
 	player.transform=driver.pose
 	player.visible=view!=2 or mode==INTRO or inspection or close_up
 	player.animate(driver.spin,driver.steer,driver.braking,driver.boosting,driver.crush,driver.rear_spin)
+	player.drift_fx(driver.drifting,driver.drift_charge,driver.burst_time)
 	player.apply_damage(driver.rig)
 
 func lap_time() -> float:
@@ -541,12 +543,18 @@ func follow(dt:float) -> void:
 		# release should not snap the lens back on a single frame.
 		var desired:=smoothstep(4.,41.,driver.speed)
 		camera_speed=desired if camera_seed else lerpf(camera_speed,desired,1.-exp(-dt*6.))
+		var drift:=clampf(driver.slip_angle/.56,-1.,1.) if driver.drifting else 0.
+		camera_slide=drift if camera_seed else lerpf(camera_slide,drift,1.-exp(-dt*6.))
 		var boost:=float(driver.boosting)
+		if driver.burst_time>0.:
+			var punch:=1.-smoothstep(.08,.48,driver.burst_duration-driver.burst_time)
+			boost+=punch*(.55+.25*driver.drift_tier)
 		camera_boost=boost if camera_seed else lerpf(camera_boost,boost,1.-exp(-dt*(9. if driver.boosting else 4.)))
 		var u:=camera_speed
 		match view:
 			0:
 				eye=p-cam_dir*(7.15+.61*u)+Vector3.UP*(2.54-.34*u)
+				eye-=cam_dir.cross(Vector3.UP)*(.67*camera_slide)
 				aim=p+cam_dir*(8.4+2.8*u)+Vector3.UP*(.66+.17*u)
 				camera.fov=55.+11.5*u+4.5*camera_boost
 			1:
@@ -591,6 +599,8 @@ func follow(dt:float) -> void:
 	camera_seed=false
 	camera.position=eye
 	camera.look_at(aim)
+	if mode==RACING and view==0 and not close_up and not inspection:
+		camera.rotate_object_local(Vector3.BACK,.032*camera_slide)
 	var intensity:=.43*smoothstep(.7,1.,camera_speed)+.67*camera_boost
 	rush.visible=mode==RACING and not close_up and not inspection and intensity>.02
 	if rush.visible: rush.material.set_shader_parameter("strength",intensity)
@@ -660,6 +670,8 @@ func advance(dt:float,command:Vector4,drifting:bool,auto:bool) -> void:
 				roost.asphalt(h,driver)
 				rub_trail()
 	follow(dt)
+	if mode==RACING: sound.drift(driver.drifting,driver.drift_charge,driver.burst_time)
+	else: sound.drift(false,0.,0.)
 	sound.update(dt,driver.rpm,driver.throttle if mode==RACING else 0.,driver.skid if mode==RACING else 0.,
 		driver.boosting and mode==RACING,driver.speed if mode==RACING else 0.)
 	hud.queue_redraw()

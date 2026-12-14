@@ -2,16 +2,41 @@ extends RefCounted
 ## Surface response to the resident solver's local panel and mount data.
 ## All printed markings use undeformed positions so they stay on the skin.
 
+# Shared by the solid jet and its light. The outlet follows bumper crush.
+const JET:="""
+uniform vec2 drift;
+uniform bool truck;
+
+vec3 exhaust_mount(float side,float damage_level) {
+    vec3 p=vec3(-2.248,truck?.457:.261,side*(truck?.666:.642));
+    float d=damage_level*smoothstep(.05,.72,abs(p.z));
+    return p+vec3(.216,.029+.051*sin(18.*p.z),.057*side)*d;
+}
+vec3 jet_colour() {
+    if (drift.x>=3.) return vec3(1.,.226,.023);
+    if (drift.x>=2.) return vec3(.48,1.,.058);
+    if (drift.x>=1.) return vec3(.035,.82,1.);
+    return vec3(.045,.32,1.);
+}
+float jet_length(float phase) {
+    float wave=.096*sin(phase)+.055*cos(phase*2.33);
+    float tier=floor(drift.x);
+    float ready=(.16+.11*tier+.035*drift.x)*(1.+wave);
+    float burst=(1.16+.32*tier)*(1.+wave*.68);
+    return mix(ready,burst,smoothstep(0.,.135,drift.y));
+}
+"""
+
 const FINISH:="""
 shader_type spatial;
 render_mode diffuse_burley, specular_schlick_ggx;
+"""+JET+"""
 uniform vec2 roll;
 uniform float steering;
 uniform float dent;
 uniform bool braking;
 uniform bool boost;
 uniform bool offroad;
-uniform bool truck;
 uniform bool structural;
 uniform bool released;
 uniform vec3 socket;
@@ -123,7 +148,16 @@ void vertex() {
         }
         VERTEX=centre+p;
     } else if (UV.x==7.) {
-        if (!boost) {
+        if (drift.x>0. || drift.y>0.) {
+            float side=sign(VERTEX.z);
+            float t=TIME*46.+side*2.3;
+            float u=clamp((-VERTEX.x-2.248)/.71,0.,1.);
+            vec3 local=VERTEX-exhaust_mount(side,0.);
+            local.x=-jet_length(t)*u;
+            local.yz*=1.+smoothstep(0.,.34,u)*(.09*drift.x+.36*smoothstep(0.,.135,drift.y));
+            local.y+=u*.027*sin(t*1.31);
+            VERTEX=exhaust_mount(side,damage[side<0.?5:6].x)+local;
+        } else if (!boost) {
             VERTEX=vec3(-2.16,.3,0.);
         } else {
             float u=clamp((-VERTEX.x-2.24)/.70,0.,1.);
@@ -223,11 +257,81 @@ void fragment() {
         EMISSION=light*(1.-broken);
     } else if (mat==7) {
         float u=clamp((-original.x-2.24)/.70,0.,1.);
-        base=mix(vec3(.64,1.,1.),vec3(.034,.26,1.),smoothstep(.0,.65,u));
-        EMISSION=base*(4.2-3.*u);
+        if (drift.x>0. || drift.y>0.) {
+            base=mix(vec3(1.),jet_colour(),smoothstep(.06,.76,u));
+            EMISSION=base*(4.6-3.35*u);
+        } else {
+            base=mix(vec3(.64,1.,1.),vec3(.034,.26,1.),smoothstep(.0,.65,u));
+            EMISSION=base*(4.2-3.*u);
+        }
     } else if (mat==8 || mat==10) {
         ROUGHNESS=.82;
     }
     ALBEDO=base;
+}
+"""
+
+# One draw for both outlets. A camera-facing glow, a tapered sheath and
+# staggered sparks remain readable when the chase camera looks down the jets.
+const AFTERGLOW:="""
+shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, skip_vertex_transform, fog_disabled;
+"""+JET+"""
+uniform vec2 crush;
+varying vec2 coord;
+varying flat float intensity;
+varying flat int kind;
+
+void vertex() {
+    int k=INSTANCE_ID%16;
+    float side=INSTANCE_ID<16?-1.:1.;
+    vec3 nozzle=exhaust_mount(side,side<0.?crush.x:crush.y);
+    vec3 start=(MODELVIEW_MATRIX*vec4(nozzle,1.)).xyz;
+    float t=TIME*46.+side*2.3;
+    float len=jet_length(t);
+    float burst=smoothstep(0.,.135,drift.y);
+    vec2 q=VERTEX.xy*2.;
+    coord=q;
+    kind=k;
+    if (k==0) {
+        float radius=.26+.048*drift.x+.12*burst+.02*sin(t);
+        VERTEX=start+vec3(q*radius,.09);
+        intensity=.59+.082*drift.x+.14*burst;
+    } else {
+        vec3 path=vec3(-1.34*len,0.,0.);
+        float width=.13+.032*drift.x+.073*burst;
+        intensity=.52+.23*burst;
+        if (k>=2) {
+            float seed=fract((float(INSTANCE_ID)+.5)*.618034);
+            float clock=TIME*(3.6+seed*2.)+seed*11.;
+            float age=fract(clock);
+            float angle=seed*25.+floor(clock)*2.41;
+            vec3 flight=vec3(-(.63+len*1.17),.21+.37*cos(angle),side*(.19+.52*sin(angle)));
+            start+=mat3(MODELVIEW_MATRIX)*(flight*age);
+            path=flight*.145;
+            width=.009+.007*seed;
+            intensity=step(float(k),5.+drift.x*2.+burst*4.)*smoothstep(0.,.09,age)*(1.-smoothstep(.46,1.,age));
+        }
+        vec3 dir=mat3(MODELVIEW_MATRIX)*path;
+        vec2 across=vec2(-dir.y,dir.x)/max(length(dir.xy),.001);
+        VERTEX=start+dir*(.5+.5*q.x)+vec3(across*width*q.y,0.);
+    }
+}
+
+void fragment() {
+    vec3 light=jet_colour();
+    float alpha;
+    if (kind==0) {
+        float r=dot(coord,coord);
+        alpha=exp(-4.*r)*(1.-smoothstep(.64,1.,r));
+    } else if (kind==1) {
+        float u=.5+.5*coord.x;
+        alpha=(1.-smoothstep(.02,1.,abs(coord.y)/max(1.-u*u,.01)))*(1.-smoothstep(.05,1.,u));
+    } else {
+        light=mix(light,vec3(1.),.3);
+        alpha=(1.-smoothstep(.42,1.,abs(coord.y)))*smoothstep(-1.,.65,coord.x);
+    }
+    ALBEDO=light*1.85;
+    ALPHA=alpha*intensity;
 }
 """

@@ -52,7 +52,10 @@ const FONT:={
 	"-":[0,0,14,0,0]
 }
 static var _finish:Shader
+static var _afterglow:Shader
 var _material:ShaderMaterial
+var _jets:MultiMeshInstance3D
+var _glow:ShaderMaterial
 var _paint:Color
 var _number:String
 var _rolling:=false
@@ -148,6 +151,42 @@ func animate(distance:float,steer:float,braking:bool,boost:bool,crush:float,rear
 	_material.set_shader_parameter("braking",braking)
 	_material.set_shader_parameter("boost",boost)
 	_material.set_shader_parameter("dent",clampf(crush,0.,.46))
+
+func drift_fx(active:bool,charge:float,burst:float) -> void:
+	if not _material: return
+	if not _jets: _build_jets()
+	if not active and burst<=0.:
+		if _jets.visible:
+			_jets.hide()
+			_material.set_shader_parameter("drift",Vector2.ZERO)
+		return
+	var state:=Vector2(clampf(charge,.001,3.),maxf(0.,burst))
+	_material.set_shader_parameter("drift",state)
+	_glow.set_shader_parameter("drift",state)
+	_glow.set_shader_parameter("crush",Vector2(_damage[5].x,_damage[6].x))
+	_jets.show()
+
+func _build_jets() -> void:
+	if not _afterglow:
+		_afterglow=Shader.new()
+		_afterglow.code=Bodywork.AFTERGLOW
+	_glow=ShaderMaterial.new()
+	_glow.shader=_afterglow
+	_glow.render_priority=2
+	_glow.set_shader_parameter("truck",_truck)
+	var batch:=MultiMesh.new()
+	batch.transform_format=MultiMesh.TRANSFORM_3D
+	batch.mesh=QuadMesh.new()
+	batch.instance_count=32
+	for i in batch.instance_count: batch.set_instance_transform(i,Transform3D.IDENTITY)
+	_jets=MultiMeshInstance3D.new()
+	_jets.name="DriftJets"
+	_jets.multimesh=batch
+	_jets.material_override=_glow
+	_jets.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_jets.extra_cull_margin=6.
+	_jets.hide()
+	add_child(_jets)
 
 func _separate() -> void:
 	_body.mesh=_sections[0].bake()

@@ -206,6 +206,7 @@ func _haze(tyre: Patch, p: Vector3, dt: float, distance: float, outward: Vector3
 func asphalt(dt: float, driver) -> void:
 	_clock += dt
 	var pose: Transform3D = driver.pose
+	var burn := smoothstep(0.,2.5,driver.drift_charge) if driver.drifting else 0.
 	for i in [2,3]:
 		var slot: int = Rig.PATCH+4*i
 		var tyre := _tyres[i]
@@ -217,7 +218,7 @@ func asphalt(dt: float, driver) -> void:
 		var power := smoothstep(1.45,5.5,slip)*smoothstep(60.,1650.,load)*smoothstep(5.,12.,driver.speed)
 		var span := p.distance_to(tyre.contact)
 		if power>.03 and span<3.:
-			_haze(tyre,p,dt,span*2.2,pose.basis.z*side,power)
+			_haze(tyre,p,dt,span*(2.2+.94*burn),pose.basis.z*side*(1.+.54*burn),power)
 		tyre.contact = p
 	_dust.show_at(_clock)
 

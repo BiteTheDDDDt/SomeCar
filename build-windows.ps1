@@ -168,19 +168,25 @@ try {
         throw "Asynchronous off-road controls failed. See $verify\live.log"
     }
 
-    foreach ($test in 'coast-drift','coast-hold','oasis-drift') {
+    foreach ($test in 'coast-drift','coast-hold','coast-hold-truck','oasis-drift','oasis-drift-truck') {
         $frames = Get-OutputFolder (Join-Path $work $test)
         $options = @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
-            '--','--race-test','--live','--handling',"--captures=$frames")
-        if ($test -eq 'oasis-drift') { $options += @('--desert','--left','--counter') }
-        elseif ($test -eq 'coast-hold') { $options += @('--hold','--expert') }
-        # Expert grid clears the first apex in time to measure the slide without a collision.
-        else { $options += @('--bend','--expert') }
+            '--','--race-test','--live','--handling','--wait',"--captures=$frames")
+        $shots = @('drift','burst','caught')
+        if ($test -like '*-truck') { $options += '--truck' }
+        if ($test -like 'oasis-*') { $options += @('--desert','--left','--counter') }
+        elseif ($test -like 'coast-hold*') {
+            $options += @('--hold','--expert')
+            $shots += 'max'
+        } else { $options += @('--bend','--neutral','--expert') }
         Invoke-BuildStage $test $exe $options
         if (!(Select-String -LiteralPath (Join-Path $work "$test.log") -SimpleMatch 'Verified SomeCar handling' -Quiet)) {
             throw "Drift verification failed. See $verify\$test.log"
         }
-        foreach ($shot in 'drift','caught') {
+        $sound = Join-Path $verify "$test.wav"
+        Assert-OutputFile $sound
+        Copy-Item -LiteralPath (Join-Path $frames 'drift.wav') -Destination $sound -Force
+        foreach ($shot in $shots) {
             $target = Join-Path $verify "$test-$shot.png"
             Assert-OutputFile $target
             Copy-Item -LiteralPath (Join-Path $frames "$shot.png") -Destination $target -Force

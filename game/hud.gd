@@ -10,7 +10,11 @@ const ICE:=Color("#55e8eb")
 const TIDE:=Color("#4ef0c5")
 const GOLD:=Color("#ffcf55")
 const FAINT:=Color(1.,1.,1.,.22)
-const DRIFT_HELP:="W + A / D + 空格起漂    轻点反打微调    松空格收车"
+const DRIFT_HELP:="按住 W + A / D + 空格起漂    反打控角    松空格喷射"
+const DRIFT_COLORS:=[MILK,ICE,LIME,GOLD]
+const DRIFT_LABELS:=["漂移蓄力","一阶漂移","二阶漂移","极限漂移"]
+const BURST_LABELS:=["漂移完成","一阶喷射","二阶喷射","极限喷射"]
+const AMBER:=Color("#ff812e")
 const PACE:=["休闲","竞速","专家"]
 const NAMES:=["日湾环线","赤沙峡谷","飞瀑天路","潮汐沙海"]
 const TITLES:=["PORTO SOLE","OASIS RALLY","SKY FALLS","DUNE TIDE"]
@@ -162,8 +166,25 @@ func instruments() -> void:
 			var h:=clampf(pressure/300.,1.,23.)
 			banner(1312+i*17.,523.-h,13.,h,ICE if pressure>90. else FIRE,.12)
 
+# Each bank fills independently, with an extra gap at the two thresholds.
+func charge_bar(y:float,charge:float,burst:bool) -> void:
+	for i in 3:
+		var tint:Color=DRIFT_COLORS[i+1]
+		if burst: tint=DRIFT_COLORS[car.drift_tier]
+		var x:=484.+159.*i
+		for j in 7:
+			var fill:=clampf((charge-i)*7.-j,0.,1.)
+			var left:=x+21.*j
+			banner(left,y,22.,13.,FAINT,.32)
+			if fill<=0.: continue
+			var ink:=tint
+			if i==2 and (not burst or car.drift_tier==3): ink=GOLD.lerp(AMBER,j/6.)
+			banner(left,y,4.16+17.84*fill,13.,ink,.32)
+
 func drift_meter() -> void:
-	if car.air_time>.20 or car.landed>0.:
+	var sliding:bool=car.drifting
+	var firing:bool=car.burst_time>0.
+	if not sliding and not firing and (car.air_time>.20 or car.landed>0.):
 		var jumping:bool=car.air_time>.20
 		banner(528,717,384,58,DARK)
 		banner(528,717,21,58,ICE)
@@ -171,28 +192,42 @@ func drift_meter() -> void:
 		words(635,752,"%.1f m"%car.air_distance,27,MILK,digital)
 		words(774,751,"高  %.1f m"%car.air_peak,19,LIME)
 		return
-	if not car.drifting and car.reward_time<=0.: return
-	var distance:="%.1f m"%car.drift_distance
-	if not car.drifting:
-		banner(550,729,340,46,DARK)
-		banner(550,729,16,46,ICE)
-		words(580,760,"收漂   "+distance,21,MILK)
+	if not sliding and not firing and car.reward_time<=0.: return
+	var tier:int=car.drift_tier
+	var accent:Color=DRIFT_COLORS[tier]
+	# A single impulse on tier-up or release, tied to the simulation clock.
+	var pulse:=clampf(car.tier_flash/.32,0.,1.)
+	if firing: pulse=maxf(pulse,1.-smoothstep(0.,.32,car.burst_duration-car.burst_time))
+	var y:=689.-6.*pulse
+	if not sliding and not firing: y+=18.*(1.-smoothstep(0.,.17,car.reward_time))
+	var title:String=DRIFT_LABELS[tier] if sliding else BURST_LABELS[tier]
+	var tint:=accent.lerp(MILK,.8*pulse)
+	banner(469,y,502,85,DARK,.21)
+	banner(476,y,147,55,tint,.21)
+	words(550,y+36,title,24,DARK,heavy,true)
+	if pulse>0. or tier==3:
+		for side in [-1.,1.]:
+			for i in 3:
+				var alpha:=maxf(pulse,.8 if tier==3 else 0.)*(1.-.29*i)
+				var x:float=710.+side*(251.+15.*i+25.*(1.-pulse))
+				banner(x,y+18.,20.,49.,Color(AMBER if tier==3 else accent,alpha),.21)
+	var charge:float=car.drift_charge
+	if sliding:
+		words(664,y+39,"%d°"%roundi(absf(rad_to_deg(car.slip_angle))),34,MILK,digital,true)
+		words(774,y+38,"%.1f m"%car.drift_distance,28,MILK,digital,true)
+		words(893,y+35,("松空格喷射" if car.throttle>.15 else "给油再松手") if tier>0 else "保持漂移",18,accent,heavy,true)
+	else:
 		var bonus:=roundi(car.drift_reward*100.)
-		words(799,760,"氮气  +%d%%"%bonus if bonus>0 else "漂移完成",21,ICE,plain,true)
-		return
-	var angle:=rad_to_deg(car.slip_angle)
-	banner(550,717,340,58,DARK)
-	banner(550,717,21,58,LIME)
-	words(584,750,"漂移",22,LIME)
-	words(670,752,"%d°"%roundi(absf(angle)),30,MILK,digital,true)
-	draw_line(Vector2(720,728),Vector2(720,752),FAINT,2.)
-	words(797,752,distance,28,MILK,digital,true)
-	# Signed sideslip moves the bars towards the sliding rear axle.
-	var extent:=clampf(angle/45.,-1.,1.)*9.
-	for i in range(-9,9):
-		var lit:bool=i>=0 and extent>i or i<0 and extent<i+1
-		banner(720.+i*16.,761.,14.,6.,LIME if lit else FAINT)
-	draw_line(Vector2(719,759),Vector2(719,769),MILK,2.)
+		var gain:="氮气 +%d%%"%bonus if bonus>0 else ("氮气已满" if car.nitro>=.999 else "氮气回收")
+		words(689,y+38,"%.1f m"%car.drift_distance,28,MILK,digital,true)
+		words(809,y+35,gain,18,ICE,heavy,true)
+		if firing:
+			words(909,y+37,"%.1f s"%(ceilf(car.burst_time*10.)*.1),26,accent,digital,true)
+			charge=3.*clampf(car.burst_time/maxf(.001,car.burst_duration),0.,1.)
+		else:
+			words(909,y+35,"喷射完成" if tier>0 else "漂移结束",17,LIGHT,plain,true)
+			if tier>0: charge=0.
+	charge_bar(y+60.,charge,not sliding and tier>0)
 
 func race_bar() -> void:
 	banner(34,32,166,77,DARK)
@@ -331,11 +366,8 @@ func start() -> void:
 		words(222,587,"开始比赛",26,DARK,heavy)
 		words(430,587,"›",34,DARK,heavy)
 	words(56,645,"3 圈    /    全程 %.2f km    /    3 名对手随机选车"%(lengths[race.level]*3./1000.),18,MILK)
-	if tidal:
-		words(56,682,"全程松沙铺底，冲上 4 座沙丘，穿过 3 片宽浅滩",18,TIDE)
-	else:
-		words(56,682,DRIFT_HELP,18,ICE)
-	words(56,713,"漂移或撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
+	words(56,682,DRIFT_HELP,18,TIDE if tidal else ICE)
+	words(56,713,"全程松沙铺底，冲上 4 座沙丘，穿过 3 片宽浅滩" if tidal else "漂移蓄力共三阶    ·    撞碎路障补充氮气",17,LIGHT)
 	if race.best>0.:
 		banner(1120,39,278,49,DARK2)
 		words(1146,71,"个人最快   "+timer(race.best),21,LIME)
@@ -355,7 +387,7 @@ func panel(finished:bool) -> void:
 		words(720,427,"最快圈    "+timer(race.best),24,LIME,digital,true)
 	else:
 		words(720,378,DRIFT_HELP,21,ICE,plain,true)
-		words(720,413,"C  镜头   V  车头   B  侧拍   M  声音   F  辅助 "+("开" if car.assists else "关"),19,LIGHT,plain,true)
+		words(720,413,"C  镜头   V  车头   B  侧拍   M  声音   F  防甩尾 "+("开" if car.assists else "关"),19,LIGHT,plain,true)
 		words(720,446,"Backspace  重新比赛       Q  选关",19,LIGHT,plain,true)
 	banner(560,471,320,60,LIME)
 	words(720,510,"Enter   再跑一次" if finished else "Esc   继续比赛",25,DARK,heavy,true)

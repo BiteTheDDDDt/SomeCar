@@ -45,12 +45,24 @@ func handling(r,args:PackedStringArray) -> void:
 	var entry_speed:=23. if "--fast" in args else 16.
 	var hold:="--hold" in args
 	var corner:="--bend" in args or hold
-	var duration:=2.65 if hold else (1.1 if corner else .58)
+	var duration:=2.65 if hold else (1.15 if corner else .58)
+	var neutral:="--neutral" in args
+	var changed_lock:=false
+	var launch_speed:=-1.
+	var launch_angle:=0.
+	var launch_tier:=0
+	var launch_gain:=0.
+	check(not r.driver.assists,"Unexpected steering assist")
 	var corrected:=false
 	var resumed:=false
 	var sustained:=0.
 	key(KEY_W,true)
 	for frame in 900:
+		# Leave the grid intact but let the pack clear the bend before measuring.
+		if "--wait" in args and r.elapsed<2.4:
+			r.advance(dt,Vector4.ZERO,false,false)
+			await RenderingServer.frame_post_draw
+			continue
 		if corner and r.travel<104. and start<0.:
 			r.advance(dt,r.driver.pilot(),false,true)
 			await RenderingServer.frame_post_draw
@@ -58,15 +70,16 @@ func handling(r,args:PackedStringArray) -> void:
 		if (corner or r.driver.speed>entry_speed) and start<0.:
 			start=r.elapsed
 			entry_v=r.driver.speed
+			if hold: r.driver.nitro=1.
 			key(turn,true)
 			key(KEY_SPACE,true)
 		var age:float=r.elapsed-start
-		if hold and start>=0.:
+		if (hold or neutral) and start>=0.:
 			if age>=.75 and not corrected:
 				key(turn,false)
-				key(opposite,true)
+				if not neutral: key(opposite,true)
 				corrected=true
-			if age>=.83 and not resumed:
+			if not neutral and age>=.83 and not resumed:
 				key(opposite,false)
 				key(turn,true)
 				resumed=true
@@ -75,15 +88,30 @@ func handling(r,args:PackedStringArray) -> void:
 			key(turn,false)
 			if counter: key(opposite,true)
 			else: key(KEY_SPACE,false)
-		if released and age>duration+.1:
-			key(opposite,false)
-			key(KEY_SPACE,false)
-		r.advance(dt,r.pad(),Input.is_physical_key_pressed(KEY_SPACE),false)
+		if counter and released and age>duration+.115: key(KEY_SPACE,false)
+		if counter and released and age>duration+.38: key(opposite,false)
+		var pull:=Input.is_physical_key_pressed(KEY_SPACE)
+		if not pull and start>=0. and launch_speed<0.:
+			launch_speed=r.driver.speed
+			launch_angle=absf(r.driver.slip_angle)
+			launch_tier=r.driver.drift_tier
+		r.advance(dt,r.pad(),pull,false)
 		await RenderingServer.frame_post_draw
 		if r.mode!=r.RACING or start<0.: continue
 		var car=r.driver
 		slowest=minf(slowest,car.speed)
 		var beta:float=car.slip_angle*direction
+		if car.drifting and not released:
+			if not corrected or (resumed and age>1.1):
+				check(direction*car.steer>0.,"Front wheels steered against held input")
+			if corrected and direction*car.steer<-.01: changed_lock=true
+			if neutral and age>1.02:
+				check(absf(car.steer)<.012 and beta>.31,"Neutral steering killed the slide")
+		if not pull and launch_speed>=0.:
+			if age<=duration+.13:
+				check(car.burst_time>0. and car.boosting and not car.drifting,"Delayed burst")
+			if car.burst_time>0.:
+				launch_gain=maxf(launch_gain,car.speed-launch_speed)
 		if hold and corrected and not released:
 			if car.drifting and car.grounded and beta>deg_to_rad(9.): sustained+=dt
 			if not car.drifting:
@@ -92,12 +120,15 @@ func handling(r,args:PackedStringArray) -> void:
 		if beta>peak_slip and settled<0.: peak_slip=beta
 		if car.drifting: entered=true
 		if car.drifting and beta>.15 and (not corner or age>.86): capture("drift")
+		if car.drifting and car.drift_tier==3 and car.tier_flash<.21: capture("max")
+		if released and car.burst_time>0. and age>=duration+.16: capture("burst")
 		if released and entered and not car.drifting and absf(beta)<.068 and settled<0.:
 			settled=age-duration
 			capture("caught")
 		if "--trace" in args and frame%3==0:
-			print("Probe t=%.2f v=%.1f s=%.1f lane=%.2f steer=%.1f beta=%.1f yaw=%.2f lock=%.2f drift=%.2f"%[age,car.speed,r.travel,car.lane.y,rad_to_deg(car.steer),rad_to_deg(car.slip_angle),car.angular.y,car.controls[2].z,car.drift_distance])
-		if settled>=0. or age>duration+.65: break
+			print("Probe t=%.2f v=%.1f s=%.1f lane=%.2f steer=%.1f beta=%.1f yaw=%.2f lock=%.2f drift=%.2f c=%.2f b=%.2f"%[age,car.speed,r.travel,car.lane.y,rad_to_deg(car.steer),rad_to_deg(car.slip_angle),car.angular.y,car.controls[2].z,car.drift_distance,car.drift_charge,car.burst_time])
+		# Allow a fully charged burst to finish, including in traffic.
+		if settled>=0. or age>duration+maxf(1.25,car.burst_duration): break
 	for code in [KEY_W,KEY_A,KEY_D,KEY_SPACE]: key(code,false)
 	var car=r.driver
 	print("Drift entry=%.2f m/s min=%.2f retained=%.1f%%"%[entry_v,slowest,100.*slowest/maxf(entry_v,.01)])
@@ -105,13 +136,18 @@ func handling(r,args:PackedStringArray) -> void:
 	check(start>0. and entered and released and peak_slip>.15 and peak_slip<.82,"Drift entry or control")
 	if hold:
 		print("Held slide after correction=%.3f s"%sustained)
-		check(resumed and sustained>1.5 and car.drift_distance>50.,"Sustained slide after correction")
+		check(resumed and changed_lock and sustained>1.5 and car.drift_distance>50.,"Sustained slide after correction")
 	elif corner: check(car.drift_distance>14. and absf(car.lane.y)<4.,"Sustain slide through first bend")
+	print("Boost tier=%d release=%.1f deg start=%.2f m/s gain=%.2f m/s"%[launch_tier,rad_to_deg(launch_angle),launch_speed,launch_gain])
+	check(launch_tier>=(3 if hold else (2 if corner else 1)) and launch_angle>.075,"Charge at release")
+	check(launch_gain>(2. if corner else .65),"Burst did not accelerate the car")
+	if hold: check(car.nitro==1. and car.drift_reward==0.,"Full tank burst consumed nitro")
 	if corner and not hold and "--expert" in args:
 		check(peak_slip>deg_to_rad(25.) and slowest>.84*entry_v,"Power slide lost angle or momentum")
 	check(settled>=0. and car.drift_distance>=3. and car.reward_time>0. and (car.drift_reward>0. or car.nitro==1.) and r.resets==0 and car.boundary_hits==0,"Drift recovery")
+	if not out.is_empty(): check(r.sound.save_wav(out.path_join("drift.wav"))==OK,"Drift audio")
 	r.handle(KEY_BACKSPACE)
-	check(not car.drifting and car.drift_distance==0. and car.reward_time==0.,"Drift reset")
+	check(not car.drifting and car.drift_distance==0. and car.reward_time==0. and car.burst_time==0. and car.drift_charge==0.,"Drift reset")
 	if not failed: print("Verified SomeCar handling")
 	get_tree().quit(int(failed))
 
