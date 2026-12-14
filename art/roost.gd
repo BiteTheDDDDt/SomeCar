@@ -143,7 +143,8 @@ var _clock := 0.
 func build(track) -> void:
 	_field = track.field
 	if _layers.is_empty():
-		if _field:
+		# Dune Tide has persistent wheel ruts in the simulated sand.
+		if _field and not track.tide:
 			_marks = Layer.new(self,"Tread",RUT,3072,0)
 			_layers.append(_marks)
 		_dust = Layer.new(self,"Dust and mist" if _field else "Tyre smoke",PLUME,192,1)
@@ -255,7 +256,7 @@ func update(dt: float, driver, rig: PackedFloat32Array, exchange: PackedInt32Arr
 			tyre.wet = wet
 		var span := tyre.contact.distance_to(p)
 		var work := span+minf(dt,.08)*minf(12.,slip)*.63
-		if not wet: _stamp(tyre,p,lateral,weight*(.71 if i<2 else 1.))
+		if _marks and not wet: _stamp(tyre,p,lateral,weight*(.71 if i<2 else 1.))
 		var active := water_contact if wet else sand_contact
 		if active and work>.00001:
 			var power := (.15+.59*loose+.26*sink)*(.45+.55*pace)+churn*.27

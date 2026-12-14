@@ -20,10 +20,13 @@ const DUNES:=[
 const STUNTS:=[
 	Vector3.ZERO,Vector3(195,0,0),Vector3(257,0,62),Vector3(257,0,282),
 	Vector3(195,0,344),Vector3(-25,0,344),Vector3(-87,0,282),Vector3(-87,0,62),Vector3(-25,0,0)]
+const TIDES:=[Vector3.ZERO,Vector3(66,0,0),Vector3(99,0,33),Vector3(99,0,53),
+	Vector3(66,0,86),Vector3(0,0,86),Vector3(-33,0,53),Vector3(-33,0,33)]
 const Field:=preload("res://game/desert_field.gd")
 var field:Field
 var offroad:=false
 var stunt:=false
+var tide:=false
 var length_m:=0.
 var samples:=PackedVector3Array()
 var headings:=PackedVector3Array()
@@ -31,8 +34,8 @@ var step:=0.
 var cells:={}
 var n:=0
 
-static func route(dunes:bool,stunt:=false) -> Curve3D:
-	var knots:=STUNTS if stunt else (DUNES if dunes else KNOTS)
+static func route(dunes:bool,stunt:=false,tide:=false) -> Curve3D:
+	var knots:=TIDES if tide else (STUNTS if stunt else (DUNES if dunes else KNOTS))
 	var path:=Curve3D.new()
 	path.bake_interval=.3
 	for i in knots.size()+1:
@@ -40,12 +43,12 @@ static func route(dunes:bool,stunt:=false) -> Curve3D:
 		var a:Vector3=knots[k-1]
 		var b:Vector3=knots[k]
 		var c:Vector3=knots[(k+1)%knots.size()]
-		if stunt:
+		if stunt or tide:
 			# The adjacent straight gives the exact tangent of both arc
 			# endpoints. This also keeps the waterfall on the X axis.
 			var axis:=(b-a).normalized() if k%2==1 else (c-b).normalized()
-			var handle:=62.*4./3.*tan(PI/8.)
-			var incoming:=handle if k>0 and k%2==0 else b.distance_to(a)/3.
+			var handle:=(33. if tide else 62.)*4./3.*tan(PI/8.)
+			var incoming:=handle if (k>0 or tide) and k%2==0 else b.distance_to(a)/3.
 			var outgoing:=handle if k%2==1 else b.distance_to(c)/3.
 			path.add_point(b,-axis*incoming,axis*outgoing)
 		else:
@@ -53,10 +56,11 @@ static func route(dunes:bool,stunt:=false) -> Curve3D:
 			path.add_point(b,-axis*b.distance_to(a),axis*b.distance_to(c))
 	return path
 
-func _init(dunes:=false,stunt:=false) -> void:
+func _init(dunes:=false,stunt:=false,tide:=false) -> void:
 	self.stunt=stunt
-	offroad=dunes or stunt
-	var path:=route(dunes,stunt)
+	self.tide=tide
+	offroad=dunes or stunt or tide
+	var path:=route(dunes,stunt,tide)
 	length_m=path.get_baked_length()
 	n=ceili(length_m/1.6)
 	step=length_m/n
@@ -72,7 +76,7 @@ func _init(dunes:=false,stunt:=false) -> void:
 	for i in n: headings.append((samples[(i+1)%n]-samples[i-1]).normalized())
 
 	if offroad:
-		var terrain:=Field.new()
+		var terrain:Field=preload("tide_field.gd").new() if tide else Field.new()
 		terrain.build(self)
 		field=terrain
 

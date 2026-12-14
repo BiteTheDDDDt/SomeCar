@@ -229,13 +229,13 @@ func pilot() -> Vector4:
 	for i in 20:
 		var dist:=float(i)*4.
 		var curvature:=absf(track.turn(lane.x+dist+3.,5.))
-		var v:=sqrt((8.8 if track.offroad else 13.4)/maxf(.005,curvature))
+		var v:=sqrt((10.8 if track.tide else (8.8 if track.offroad else 13.4))/maxf(.005,curvature))
 		limit=minf(limit,sqrt(v*v+maxf(0.,dist-6.)*(16. if track.offroad else 23.)))
 	# A flying lap can reach a sand crest much faster than a standing
 	# start. Leave room to steer on landing and brake before a slide
 	# reaches the verge. Keep boost available on a clear straight.
-	var straight:=limit>32.
-	if track.stunt:
+	var straight:=limit>(25. if track.tide else 32.)
+	if track.stunt or track.tide:
 		limit=minf(limit,lerpf(31.,18.,smoothstep(1.5,3.,absf(lane.y))))
 	elif track.offroad:
 		# The test driver must finish braking before take-off. Allow for
@@ -365,7 +365,8 @@ func drive(dt:float,input:Vector4,handbrake:bool,autonomous:bool) -> void:
 	# Carry power farther into the upper gears. Keep a softer map on
 	# loose surfaces and progressively unload drive under the handbrake.
 	var drive_accel:=15.-5.8*smoothstep(9.,44.,speed)
-	if track.offroad: drive_accel=1.23*(14.55-6.65*smoothstep(6.,37.,speed))
+	if track.tide: drive_accel=20.5-6.*smoothstep(12.,38.,speed)
+	elif track.offroad: drive_accel=1.23*(14.55-6.65*smoothstep(6.,37.,speed))
 	var acc:=gas*drive_accel
 	if boosting: acc+=11.
 	if reverse: acc=gas*8.2*(1.-smoothstep(5.,10.,speed))

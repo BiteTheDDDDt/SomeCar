@@ -7,19 +7,29 @@ const LIGHT:=Color("#d3e4ea")
 const FIRE:=Color("#ff542e")
 const LIME:=Color("#c8fc52")
 const ICE:=Color("#55e8eb")
+const TIDE:=Color("#4ef0c5")
+const GOLD:=Color("#ffcf55")
 const FAINT:=Color(1.,1.,1.,.22)
 const DRIFT_HELP:="W + A / D + 空格起漂    轻点反打微调    松空格收车"
 const PACE:=["休闲","竞速","专家"]
-const NAMES:=["日湾环线","赤沙峡谷","飞瀑天路"]
-const TITLES:=["PORTO SOLE","OASIS RALLY","SKY FALLS"]
-const DETAILS:=["公路 · 薄沙","沙丘 · 涉水 · 跳坡","大跳台 · 瀑布"]
-const PREVIEW:=[preload("../art/lineup0.png"),preload("../art/lineup1.png"),preload("../art/lineup2.png")]
+const NAMES:=["日湾环线","赤沙峡谷","飞瀑天路","潮汐沙海"]
+const TITLES:=["PORTO SOLE","OASIS RALLY","SKY FALLS","DUNE TIDE"]
+const DETAILS:=["公路 · 薄沙","沙丘 · 涉水 · 跳坡","大跳台 · 瀑布","全沙路面 · 冲坡 · 涉水"]
+const ACCENTS:=[ICE,FIRE,LIME,TIDE]
+const PREVIEW:=[preload("../art/lineup0.png"),preload("../art/lineup1.png"),preload("../art/lineup2.png"),preload("../art/lineup3.png")]
+const CARD_TOP:=183.
+const CARD_HEIGHT:=65.
+const CARD_STEP:=71.
+const PACE_FIRST:=4
+const START_BUTTON:=PACE_FIRST+3
 const LOAD_TEXT:=["准备比赛","生成地形","铺设赛道","车辆就位","启动模拟"]
 var lengths:=PackedFloat32Array()
 var heavy:=SystemFont.new()
 var plain:=SystemFont.new()
 var digital:=SystemFont.new()
 var map_points:=PackedVector2Array()
+var map_center:=Vector2.ZERO
+var map_scale:=1.
 var outlines:Array[PackedVector2Array]=[]
 var race
 var track
@@ -28,8 +38,8 @@ var car
 func build(game) -> void:
 	map_points.clear()
 	if outlines.is_empty():
-		for index in 3:
-			var curve:Curve3D=game.Track.route(index>0,index==2)
+		for index in NAMES.size():
+			var curve:Curve3D=game.Track.route(index>0,index==2,index==3)
 			lengths.append(curve.get_baked_length())
 			var line:=PackedVector2Array()
 			var bounds:=Rect2()
@@ -37,8 +47,9 @@ func build(game) -> void:
 				var p:=Vector2(v.x,v.z)
 				bounds=bounds.expand(p)
 				line.append(p)
-			var scale_map:=minf(97./bounds.size.x,54./bounds.size.y)
-			for k in line.size(): line[k]=(line[k]-bounds.get_center())*scale_map
+			var scale_map:=minf(97./bounds.size.x,45./bounds.size.y)
+			var center:=Vector2(411.,CARD_TOP+index*CARD_STEP+.5*CARD_HEIGHT)
+			for k in line.size(): line[k]=center+(line[k]-bounds.get_center())*scale_map
 			outlines.append(line)
 	race=game
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
@@ -54,13 +65,17 @@ func bind_course() -> void:
 	map_points.clear()
 	car=race.driver
 	track=race.track
+	var bounds:=Rect2()
+	for p:Vector3 in track.samples:
+		bounds=bounds.expand(Vector2(p.x,p.z))
+	map_center=bounds.get_center()
+	map_scale=minf(218./bounds.size.x,150./bounds.size.y)
 	for i in range(201):
 		map_points.append(map_point(track.length_m*i/200.))
 
 func map_point(s:float) -> Vector2:
-	var p:Vector3=track.point(s)
-	if track.stunt: return Vector2(153.,665.)+(Vector2(p.x,p.z)-Vector2(85.,172.))*.46
-	return Vector2(153.+p.x*.717,606.+p.z*.717)
+	var p:Vector3=track.flat_point(s)
+	return Vector2(153.,665.)+(Vector2(p.x,p.z)-map_center)*map_scale
 
 func banner(x:float,y:float,w:float,h:float,color:Color,k:=.22) -> void:
 	var r:=h*k
@@ -211,11 +226,11 @@ func controls() -> void:
 	words(720,776,"W  加速      S  刹车 / 倒车      A D  转向      空格  手刹 / 漂移      Shift  氮气      R  复位      C  镜头     V  车头     B  侧拍     F3  物理     Esc  暂停",17,MILK,plain,true)
 
 func option_at(p:Vector2) -> int:
-	for i in 3:
-		if Rect2(46.,191.+92.*i,439.,83.).has_point(p): return i
-	for i in 3:
-		if Rect2(171.+106.*i,476.,102.,42.).has_point(p): return 3+i
-	return 6 if Rect2(47.,544.,430.,66.).has_point(p) else -1
+	for i in NAMES.size():
+		if Rect2(46.,CARD_TOP+CARD_STEP*i,439.,CARD_HEIGHT).has_point(p): return i
+	for i in PACE.size():
+		if Rect2(171.+106.*i,476.,102.,42.).has_point(p): return PACE_FIRST+i
+	return START_BUTTON if Rect2(47.,544.,430.,66.).has_point(p) else -1
 
 func start() -> void:
 	draw_texture_rect(PREVIEW[race.level],Rect2(0,0,1440,810),false)
@@ -224,28 +239,29 @@ func start() -> void:
 		draw_rect(Rect2(5.*i,0.,5.,810.),Color(.016,.05,.095,alpha))
 	banner(-65,27,325,51,DARK)
 	logo(48,40)
-	words(48,117,"S E L E C T    C I R C U I T",15,LIME,heavy)
+	var tidal:bool=race.level==3
+	var highlight:=GOLD if tidal else LIME
+	words(48,117,"S E L E C T    C I R C U I T",15,highlight,heavy)
 	words(46,169,"选择赛道",40,MILK,heavy)
-	words(342,166,"A  /  D    切换",17,MILK)
-	for i in 3:
-		var y:=191.+92.*i
+	words(303,166,"1 – 4    /    A  D    切换",17,MILK)
+	for i in NAMES.size():
+		var y:=CARD_TOP+CARD_STEP*i
 		var chosen:bool=i==race.level
 		var ink:=DARK if chosen else MILK
-		var accent:Color=[ICE,FIRE,LIME][i]
-		banner(42,y,451,83,MILK if chosen else DARK,.13)
-		banner(42,y,20,83,accent,.13)
-		words(76,y+37,"0%d"%(i+1),25,FIRE if chosen else LIGHT,heavy)
-		words(128,y+37,NAMES[i],26,ink,heavy)
-		words(76,y+66,TITLES[i]+"     /     "+DETAILS[i],16,ink)
-		var line:=outlines[i].duplicate()
-		for k in line.size(): line[k]+=Vector2(411,y+42.)
+		var accent:Color=ACCENTS[i]
+		banner(42,y,451,CARD_HEIGHT,MILK if chosen else DARK,.13)
+		banner(42,y,20,CARD_HEIGHT,accent,.13)
+		words(76,y+30,"0%d"%(i+1),24,FIRE if chosen else LIGHT,heavy)
+		words(128,y+30,NAMES[i],24,ink,heavy)
+		words(76,y+54,TITLES[i]+"     /     "+DETAILS[i],15,ink)
+		var line:=outlines[i]
 		draw_polyline(line,ink,3.,true)
 		draw_circle(line[0],5.5,accent,true,-1.,true)
 	words(54,504,"对手   TAB",18,MILK,heavy)
-	for i in 3:
+	for i in PACE.size():
 		var x:=171.+106.*i
 		var chosen:bool=i==race.difficulty
-		banner(x,476,102,42,ICE if chosen else DARK,.16)
+		banner(x,476,102,42,(TIDE if tidal else ICE) if chosen else DARK,.16)
 		words(x+51.,504,PACE[i],19,DARK if chosen else MILK,heavy,true)
 	if race.mode==race.LOADING:
 		var phase:float=fmod(Time.get_ticks_msec()*.004,TAU)
@@ -254,12 +270,15 @@ func start() -> void:
 		words(250,586,LOAD_TEXT[race.loading_step],24,MILK,heavy,true)
 		for i in 5: banner(362.+18.*i,566.,14.,22.,LIME if i<=race.loading_step else FAINT)
 	else:
-		banner(44,544,441,66,LIME)
+		banner(44,544,441,66,highlight)
 		words(73,586,"ENTER",23,DARK,heavy)
 		words(222,587,"开始比赛",26,DARK,heavy)
 		words(430,587,"›",34,DARK,heavy)
 	words(56,645,"3 圈     /     4 辆赛车     /     全程 %.2f km"%(lengths[race.level]*3./1000.),18,MILK)
-	words(56,682,DRIFT_HELP,18,ICE)
+	if tidal:
+		words(56,682,"全程松沙铺底，冲上 4 座沙丘，穿过 3 片宽浅滩",18,TIDE)
+	else:
+		words(56,682,DRIFT_HELP,18,ICE)
 	words(56,713,"漂移或撞碎路障补充氮气     ·     车损保留到完赛",17,LIGHT)
 	if race.best>0.:
 		banner(1120,39,278,49,DARK2)

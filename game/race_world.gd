@@ -11,6 +11,7 @@ var bed:Dictionary
 var shape:=Grid.SHAPE
 var pitch:=Grid.PITCH
 var centres:=PackedVector2Array()
+var occupied:=PackedVector4Array()
 var wake_radius:=0.
 var waterfall_region:=-1
 var camera:Camera3D
@@ -37,6 +38,7 @@ func load_track(eye:Camera3D,materials:Dictionary) -> void:
 	shape=bed.get("shape",Grid.SHAPE)
 	pitch=bed.get("pitch",Grid.PITCH)
 	waterfall_region=bed.get("waterfall_region",-1)
+	occupied=bed.get("occupied",PackedVector4Array())
 	centres.clear()
 	if bed.is_empty(): return
 	# Slabs share a footprint but can have different world-space origins.
@@ -75,7 +77,7 @@ func initialize(assembly:Structure.Assembly) -> bool:
 	seed.structure=assembly
 	# The occupied voxel is a coarse parcel with free space around it.
 	# Fill fractions scale its mass on both sides of each impulse.
-	seed.coupling=Vector4(1550.*.47,1000.*.55,2450.,5.)
+	seed.coupling=bed.get("coupling",Vector4(1550.*.47,1000.*.55,2450.,5.))
 	matter.position=bed.get("grid_origin",Grid.ORIGIN)
 	operational=matter.initialize(shape,pitch,seed.positions.size(),seed)
 	last_error=matter.last_error
@@ -96,16 +98,22 @@ func nearby(p:Vector3,v:Vector3,dt:float) -> void:
 		return
 	var here:=Vector2(p.x,p.z)
 	var ahead:=here+Vector2(v.x,v.z).limit_length(45.)*.36
+	var lo:=here.min(ahead)-Vector2.ONE*4.5
+	var hi:=here.max(ahead)+Vector2.ONE*4.5
 	active=0
 	awake=0
 	for i in centres.size():
-		var centre:=centres[i]
-		var nearest:=Geometry2D.get_closest_point_to_segment(centre,here,ahead) if here!=ahead else here
-		# The falling water is visible far beyond the edge of its basin.
-		var radius:=76. if i==waterfall_region else wake_radius
-		if centre.distance_squared_to(nearest)<radius*radius:
-			linger[i]=.68
-		else: linger[i]=maxf(0.,linger[i]-dt)
+		linger[i]=maxf(0.,linger[i]-dt)
+		if not occupied.is_empty():
+			# Clip the swept path to the actual deposit on a tiled course.
+			var b:=occupied[i]
+			if lo.x<b.z and lo.y<b.w and hi.x>b.x and hi.y>b.y: linger[i]=.38
+		else:
+			var centre:=centres[i]
+			var nearest:=Geometry2D.get_closest_point_to_segment(centre,here,ahead) if here!=ahead else here
+			# The falling water is visible far beyond the edge of its basin.
+			var radius:=76. if i==waterfall_region else wake_radius
+			if centre.distance_squared_to(nearest)<radius*radius: linger[i]=.68
 		if linger[i]<=0.: continue
 		active|=1<<i
 		awake+=bed.region_ends[i]-(bed.region_ends[i-1] if i>0 else 0)

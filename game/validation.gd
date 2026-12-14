@@ -143,13 +143,14 @@ func menu_events(r) -> void:
 	var pace:int=r.difficulty
 	var initial=r.track
 	var stamp:int=r.world.tick
-	for i in 36:
-		var code:Key=[KEY_2,KEY_TAB,KEY_3,KEY_A,KEY_D,KEY_1][i%6]
+	for i in 48:
+		var code:Key=[KEY_2,KEY_TAB,KEY_3,KEY_D,KEY_4,KEY_D,KEY_A,KEY_1][i%8]
 		if code==KEY_TAB: pace=(pace+1)%3
 		elif code==KEY_1: expected=0
 		elif code==KEY_2: expected=1
 		elif code==KEY_3: expected=2
-		else: expected=posmod(expected+(1 if code==KEY_D else -1),3)
+		elif code==KEY_4: expected=3
+		else: expected=posmod(expected+(1 if code==KEY_D else -1),r.RECORD.size())
 		var before:=Time.get_ticks_usec()
 		key(code,true)
 		key(code,false)
@@ -174,19 +175,42 @@ func start_race(r) -> void:
 	check(r.ready_ok and r.mode==r.COUNT and r.world.operational,"Loaded grid")
 	print("Load to grid ms=",(Time.get_ticks_usec()-before)*.001)
 
+# Measure displaced support under the racing line on the windward face.
+# Only test runs request this full GPU readback.
+func check_sand(r) -> void:
+	var field=r.track.field
+	var live:PackedFloat32Array=r.world.debug_snapshot(true).terrain
+	var cut:=0.
+	for i in range(54,95):
+		for j in range(-4,5):
+			var p:Vector3=r.track.point(i*.5,j*.5)
+			var cell:=Vector2i(((Vector2(p.x,p.z)-field.origin)/field.pitch).round())
+			var k:int=4*(cell.x+cell.y*field.size.x)
+			cut=maxf(cut,field.cells[k]-live[8+k])
+	print("Dune support drop under racing line (m)=",cut)
+	check(cut>r.world.pitch,"Tyres did not displace the sand surface")
+
 func run(r,args:PackedStringArray) -> void:
 	for arg in args:
 		if arg.begins_with("--captures="): out=arg.trim_prefix("--captures=")
 		if arg=="--film": film=true
 		if arg=="--quick": short_run=true
 	var sky:="--sky" in args
-	var desert:="--desert" in args or sky
-	var index:=2 if sky else int(desert)
+	var tide:="--tide" in args
+	var desert:="--desert" in args or sky or tide
+	var index:=3 if tide else (2 if sky else int(desert))
 	if "--bake-menu" in args:
 		r.hud.hide()
-		for option in range(2 if sky else 0,3):
+		for option in range(index if tide or sky else 0,index+1 if tide or sky else r.RECORD.size()):
 			r.select_level(option)
 			await start_race(r)
+			if r.track.tide:
+				# Photograph the first crossing with the actual displaced water.
+				for i in 600:
+					r.advance(1./30.,r.driver.pilot(),false,true)
+					await RenderingServer.frame_post_draw
+					if r.travel>=94.: break
+				check(r.driver.wet>.05,"Preview missed the flooded crossing")
 			r.mode=r.INTRO
 			r.follow(0.)
 			for i in 5: await RenderingServer.frame_post_draw
@@ -198,7 +222,7 @@ func run(r,args:PackedStringArray) -> void:
 	for pace in [2,0,1]:
 		r.handle(KEY_TAB)
 		check(r.difficulty==pace,"Rival difficulty")
-		check(r.hud.option_at(Vector2(222.+106.*pace,497.))==pace+3,"Difficulty buttons")
+		check(r.hud.option_at(Vector2(222.+106.*pace,497.))==pace+r.Hud.PACE_FIRST,"Difficulty buttons")
 	if r.test_live:
 		for i in 4: await RenderingServer.frame_post_draw
 		await menu_events(r)
@@ -215,7 +239,7 @@ func run(r,args:PackedStringArray) -> void:
 	check(r.level==index and r.mode==r.INTRO,"Select circuit")
 	await start_race(r)
 	check(r.rivals.difficulty==r.difficulty,"Keep pace on track switch")
-	check(r.freight.count>=60 and r.track.offroad==desert and r.track.stunt==sky and r.place==4,"Starting grid")
+	check(r.freight.count>=60 and r.track.offroad==desert and r.track.tide==tide and r.track.stunt==sky and r.place==4,"Starting grid")
 	r.handle(KEY_ESCAPE)
 	r.advance(.04,Vector4.ZERO,false,false)
 	check(r.mode==r.PAUSE and r.countdown==3. and r.world.tick==0,"Pause during countdown")
@@ -226,6 +250,7 @@ func run(r,args:PackedStringArray) -> void:
 	if "--handling" in args:
 		await handling(r,args)
 		return
+	var sand_tested:=false
 	var lap_progress:=0.
 	var last_log:=0.
 	var first:=-1.
@@ -292,6 +317,16 @@ func run(r,args:PackedStringArray) -> void:
 				if s>139.: capture("falls")
 				if s>154.: capture("lip")
 				if s>159.: capture("curtain")
+			elif tide:
+				if s>24.: capture("ramp")
+				if s>49.: capture("crest")
+				if s>69. and not sand_tested:
+					sand_tested=true
+					check_sand(r)
+				if s>74.: capture("lagoon")
+				if s>98.: capture("spray")
+				if s>136.: capture("summit")
+				if s>189.: capture("crossing")
 			else:
 				if previous_air>.26 and r.driver.air_gap>.62 and station>216. and station<252.: capture("flight")
 				if s>201.: capture("ramp")
@@ -405,7 +440,9 @@ func run(r,args:PackedStringArray) -> void:
 			await RenderingServer.frame_post_draw
 		check(r.last_stamp>stamp and r.freight.smashed>=old,"Recovery changed obstacle state")
 	else:
-		if desert:
+		if tide:
+			check(max_height-min_height>1.9 and max_wet>.2,"Dune height or basin depth")
+		elif desert:
 			for i in flights.size(): check(flights[i]>0,"No landing after ramp %d"%(i+1))
 		check(lost>0 and r.driver.crush>.001,"Vehicle failed to deform or release panels")
 		check(r.mode==r.FINISHED and r.times.size()==3 and r.sector==9 and used_boost,"Three-lap finish")

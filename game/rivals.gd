@@ -92,7 +92,8 @@ func _offroad_pose(i: int, dt: float, flat: Basis, origin: Vector3) -> Transform
 		_vertical_speed[i] -= 9.81*dt
 		var pitch := clampf(_vertical_speed[i]/maxf(speed,5.),-.36,.36)
 		normal = (Vector3.UP-flat.x*pitch).normalized()
-	_up[i] = normal if dt<=0. else _up[i].slerp(normal,1.-exp(-18.*dt)).normalized()
+	# Avoid constructing a rotation about a near-zero axis on flat sand.
+	_up[i] = normal if dt<=0. else _up[i].lerp(normal,1.-exp(-18.*dt)).normalized()
 	var right := flat.x.cross(_up[i]).normalized()
 	origin.y = _height[i]
 	return Transform3D(Basis(_up[i].cross(right),_up[i],right),origin)
@@ -147,6 +148,8 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 	var pace_factor: float = PACE[clampi(difficulty,0,2)]
 	# Longer, firm approaches in the mountain stage allow higher entry speeds.
 	if _track.stunt: pace_factor *= 1.12
+	# Continuous loose sand and broad fords slow the field even between crests.
+	if _track.tide: pace_factor *= .84
 	var effort := pace_factor*pace_factor
 	var top: float = TOP[i]*pace_factor*(1.-.065*_wear[i])
 	var limit := top
@@ -164,7 +167,7 @@ func _plan(i: int, dt: float, player, road_s: float) -> void:
 			var ground: Vector4 = _track.field.sample(p.x,p.z)
 			var wet := smoothstep(.015,.23,ground.z)
 			grip = clampf(ground.w*(1.-.16*wet-.09*ground.y),.55,1.)
-			local_limit *= .82-.20*ground.y-.34*wet
+			local_limit *= .82-.20*ground.y-(.385 if _track.tide else .34)*wet
 			if d==0: traction = grip
 		var corner := sqrt(CORNER[i]*effort*grip*radius_factor/maxf(.001,absf(bend)))
 		var safe := minf(local_limit,corner)

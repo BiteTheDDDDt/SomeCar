@@ -87,7 +87,7 @@ try {
     Invoke-BuildStage 'import' $engine ($headless + @('--editor','--import')) -RetryImport
     & (Join-Path $voxel 'tests/verify-resident-imports.ps1') -Project $project
     Invoke-BuildStage 'grid' $engine ($headless + @('--script',(Join-Path $PSScriptRoot 'tests/bake-grid.gd')))
-    foreach ($layout in 'oasis.grid','falls.grid') {
+    foreach ($layout in 'oasis.grid','falls.grid','tide.grid') {
         if (!(Test-Path -LiteralPath (Join-Path $project $layout) -PathType Leaf)) {
             throw "No packed initial layout for $layout."
         }
@@ -142,6 +142,19 @@ try {
         $target = Join-Path $verify "sky-$shot.png"
         Assert-OutputFile $target
         Copy-Item -LiteralPath (Join-Path $sky "$shot.png") -Destination $target -Force
+    }
+
+    $tide = Get-OutputFolder (Join-Path $work 'tide')
+    Invoke-BuildStage 'tide' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',
+        '--','--race-test','--tide',"--captures=$tide")
+    if (!(Select-String -LiteralPath (Join-Path $work 'tide.log') -SimpleMatch 'Verified SomeCar race' -Quiet) -or
+            !(Select-String -LiteralPath (Join-Path $work 'tide.log') -SimpleMatch 'Loaded packed tide grid' -Quiet)) {
+        throw "The packaged sand race failed verification. See $verify\tide.log"
+    }
+    foreach ($shot in 'start','ramp','crest','lagoon','spray','summit','crossing','telemetry','finish') {
+        $target = Join-Path $verify "tide-$shot.png"
+        Assert-OutputFile $target
+        Copy-Item -LiteralPath (Join-Path $tide "$shot.png") -Destination $target -Force
     }
 
     Invoke-BuildStage 'live' $exe @('--rendering-driver','vulkan','--resolution','1440x810','--disable-vsync',

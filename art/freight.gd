@@ -162,6 +162,7 @@ var _items:Array[Vector3i]=[] # first cell, exclusive end, material
 var _stamps:=PackedByteArray()
 var _marks:=PackedColorArray()
 var _first:=0
+var _moving_bed:=false
 var _pieces:MultiMesh
 var _chips:MultiMesh
 var _materials:Array[Spec]=[]
@@ -201,8 +202,11 @@ func _add(track,assembly:Solid,s:float,offset:float,kind:int,fine:=false) -> voi
 		return
 	# Frangible feet carry the static column weight. All motion after
 	# separation, including ejected chips, belongs to the GPU solver.
+	# Give the softer banks longer footings to withstand moving sand.
+	var foot:=Vector4(.011,.016,.126,.018)
+	if track.tide and offset!=0.: foot*=3.
 	for i in dims.x*dims.z:
-		if not assembly.bond(start+i,-1,Vector4(.011,.016,.126,.018),false,KG[kind]*dims.y/(8. if fine else 1.)):
+		if not assembly.bond(start+i,-1,foot,false,KG[kind]*dims.y/(8. if fine else 1.)):
 			push_error("Invalid foot on breakable item %d"%count)
 	_items.append(Vector3i(start,start+sites.size(),kind))
 	_marks.append_array(marks)
@@ -224,6 +228,7 @@ func _batch(label:String,mesh:Mesh,capacity:int,is_chip:bool) -> MultiMesh:
 	return batch
 
 func build(track,assembly:Solid) -> void:
+	_moving_bed=track.tide
 	_first=assembly.bodies.size()/STRIDE
 	# Effective density includes the empty volume inside hollow props.
 	# Limits are axial, shear, bending and compression failure strains.
@@ -244,7 +249,7 @@ func build(track,assembly:Solid) -> void:
 		_add(track,assembly,s+3.4,5.37,(i+2)%4)
 		if i%3==1:
 			var middle:=s+8.6
-			if track.offroad and not track.stunt:
+			if track.offroad and not track.stunt and not track.tide:
 				# Clear the runout. A centre obstacle belongs in the hollow
 				# where a clean jump can clear it, not under landing tyres.
 				for ramp:Vector4 in track.field.jumps:
@@ -304,6 +309,9 @@ func present(bodies:PackedFloat32Array,spalls:PackedFloat32Array) -> void:
 				_chips.set_instance_transform(debris,_pose(spalls,j,radius))
 				_chips.set_instance_color(debris,CHIP_TINT[item.z])
 				debris+=1
+		# Sand can topple a light prop without a vehicle or debris strike.
+		# Leave it in the solver but only reward a collision.
+		if _moving_bed and not touched and speed<3.: continue
 		if broken and not (_stamps[id]&2):
 			_stamps[id]|=2
 			smashed+=1

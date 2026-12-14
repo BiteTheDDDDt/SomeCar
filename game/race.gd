@@ -12,7 +12,7 @@ const Sound=preload("motor_audio.gd")
 const Rivals=preload("rivals.gd")
 const Hud=preload("hud.gd")
 const Test=preload("validation.gd")
-const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg","user://sky_falls.cfg"]
+const RECORD:=["user://porto_sole.cfg","user://oasis_rally.cfg","user://sky_falls.cfg","user://dune_tide.cfg"]
 const LAPS:=3
 enum { INTRO, LOADING, COUNT, RACING, PAUSE, FINISHED }
 var mode:=INTRO
@@ -20,7 +20,7 @@ var prior_mode:=INTRO
 var level:=-1
 var difficulty:=1
 var loading_step:=0
-var _records:=PackedFloat32Array([0.,0.,0.])
+var _records:=PackedFloat32Array([0.,0.,0.,0.])
 var _loaded:=-1
 var _worker:=Thread.new()
 var _assist:=true
@@ -127,12 +127,13 @@ func return_to_menu() -> void:
 # Only build the selected course after confirmation. The worker owns
 # its curve and terrain data until it has finished the CPU survey.
 static func survey(index:int) -> Array:
-	var course:=Track.new(index>0,index==2)
+	var course:=Track.new(index>0,index==2,index==3)
 	var grid:Dictionary
 	match index:
 		0: grid=preload("coastal_grid.gd").new().build(course)
 		1: grid=preload("race_grid.gd").new().build(course)
 		2: grid=preload("falls_grid.gd").new().build(course)
+		3: grid=preload("tide_grid.gd").new().build(course)
 	return [course,grid]
 
 func load_race() -> void:
@@ -173,7 +174,7 @@ func load_race() -> void:
 			push_error("Invalid terrain")
 			get_tree().quit(1)
 			return
-		var desert:=Desert.new()
+		var desert:=preload("res://art/tide.gd").new() if track.tide else Desert.new()
 		location.add_child(desert)
 		desert.build(track)
 	else:
@@ -415,7 +416,7 @@ func choose_pace(index:int) -> void:
 
 func handle(key:int) -> void:
 	if mode==LOADING: return
-	if mode==INTRO and key in [KEY_1,KEY_2,KEY_3]:
+	if mode==INTRO and key in [KEY_1,KEY_2,KEY_3,KEY_4]:
 		select_level(key-KEY_1)
 	elif mode==INTRO and key in [KEY_D,KEY_A,KEY_LEFT,KEY_RIGHT,KEY_DOWN,KEY_UP]:
 		var step:=-1 if key in [KEY_A,KEY_LEFT,KEY_UP] else 1
@@ -474,8 +475,8 @@ func _input(event:InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
 		if mode==INTRO:
 			var button:=hud.option_at(event.position)
-			if button==6: handle(KEY_ENTER)
-			elif button>=3: choose_pace(button-3)
+			if button==Hud.START_BUTTON: handle(KEY_ENTER)
+			elif button>=Hud.PACE_FIRST: choose_pace(button-Hud.PACE_FIRST)
 			elif button>=0: select_level(button)
 		elif mode==FINISHED: handle(KEY_ENTER)
 		elif mode==PAUSE: handle(KEY_ESCAPE)

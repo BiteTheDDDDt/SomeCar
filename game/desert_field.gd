@@ -26,6 +26,8 @@ const HIGH_JUMPS := [
 	Vector4(697.,27.,6.1,78.),Vector4(1014.,26.,5.55,78.)]
 var jumps:=JUMPS
 var stunt:=false
+var tide:=false
+var substrate:=PackedFloat32Array()
 var origin := Vector2(-195.,-51.)
 var pitch := .75
 var size := Vector2i(541,381)
